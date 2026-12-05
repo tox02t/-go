@@ -222,13 +222,14 @@ function getLayout(title, activePage, content, user) {
             .box h2 { font-size: 16px; margin-bottom: 12px; color: #38bdf8; border-bottom: 1px solid #1e293b; padding-bottom: 8px; }
             input, select, textarea { width: 100%; padding: 10px 14px; margin-bottom: 10px; background: #090d16; border: 1px solid #1e293b; color: #fff; border-radius: 8px; font-size: 13px; outline: none; }
             textarea { resize: vertical; height: 80px; }
-            .btn-group { display: flex; gap: 8px; }
-            button.action-btn { flex: 1; padding: 10px; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; color: #fff; font-size: 13px; transition: 0.2s; }
+            .btn-group { display: flex; gap: 8px; flex-wrap: wrap; }
+            button.action-btn { flex: 1; padding: 10px; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; color: #fff; font-size: 13px; transition: 0.2s; min-width: 90px; }
             .btn-ban { background: #dc2626; } .btn-kick { background: #d97706; } .btn-timeout { background: #7c3aed; }
-            .btn-green { background: #10b981; }
+            .btn-green { background: #10b981; } .btn-blue { background: #0284c7; }
             .log-list { list-style: none; overflow-y: auto; max-height: 250px; background: #090d16; padding: 10px; border-radius: 8px; border: 1px solid #1e293b; }
-            .log-list li { padding: 8px 6px; border-bottom: 1px solid #1e293b; font-size: 12px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; }
-            .log-list .time { color: #64748b; font-size: 10px; background: #1e293b; padding: 2px 5px; border-radius: 4px; }
+            .log-list li { padding: 8px 6px; border-bottom: 1px solid #1e293b; font-size: 12px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+            .log-list .time { color: #64748b; font-size: 10px; background: #1e293b; padding: 2px 5px; border-radius: 4px; white-space: nowrap; }
+            .member-card { background: #090d16; border: 1px solid #1e293b; padding: 12px; border-radius: 8px; margin-top: 10px; font-size: 12px; color: #cbd5e1; display: none; }
 
             @media(max-width: 900px) {
                 .sidebar { right: -260px; }
@@ -294,11 +295,26 @@ app.get('/actions', checkAuth, (req, res) => {
     };
 
     const content = `
+        <div class="box" style="margin-bottom: 20px;">
+            <h2>فحص معلومات عضو</h2>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <input type="text" id="lookupUserId" placeholder="أدخل آيدي العضو للفحص قبل التنفيذ..." style="flex: 1; margin-bottom: 0; min-width: 200px;">
+                <button class="action-btn btn-blue" onclick="lookupMember()" style="flex: 0 0 140px;">فحص العضو</button>
+            </div>
+            <div id="memberInfoBox" class="member-card"></div>
+        </div>
+
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 20px;">
             <div class="box">
                 <h2>العقوبات السريعة</h2>
                 <input type="text" id="targetId" placeholder="آيدي العضو...">
                 <input type="text" id="reason" placeholder="السبب...">
+                <select id="timeoutDuration">
+                    <option value="5">مدة الميوت: 5 دقائق</option>
+                    <option value="10" selected>مدة الميوت: 10 دقائق</option>
+                    <option value="60">مدة الميوت: ساعة واحدة</option>
+                    <option value="1440">مدة الميوت: 24 ساعة</option>
+                </select>
                 <div class="btn-group">
                     <button class="action-btn btn-ban" onclick="executeAction('ban')">باند</button>
                     <button class="action-btn btn-kick" onclick="executeAction('kick')">طرد</button>
@@ -329,22 +345,47 @@ app.get('/actions', checkAuth, (req, res) => {
         </div>
 
         <script>
+            function lookupMember() {
+                const userId = document.getElementById('lookupUserId').value.trim();
+                const box = document.getElementById('memberInfoBox');
+                if (!userId) return alert('الرجاء إدخال آيدي العضو');
+                box.style.display = 'block';
+                box.innerHTML = 'جاري البحث...';
+
+                fetch('/api/member/' + encodeURIComponent(userId))
+                    .then(res => res.json().then(d => ({ ok: res.ok, data: d })))
+                    .then(({ ok, data }) => {
+                        if (!ok) {
+                            box.innerHTML = '<span style="color:#ef4444;">' + data.message + '</span>';
+                            return;
+                        }
+                        box.innerHTML =
+                            '<p><strong>الاسم:</strong> ' + data.tag + ' (' + data.id + ')</p>' +
+                            '<p><strong>تاريخ الدخول:</strong> ' + data.joinedAt + '</p>' +
+                            '<p><strong>الرتب:</strong> ' + (data.roles.length ? data.roles.join(' ، ') : 'لا توجد رتب') + '</p>';
+                    })
+                    .catch(() => {
+                        box.innerHTML = '<span style="color:#ef4444;">تعذر جلب بيانات العضو.</span>';
+                    });
+            }
+
             function executeAction(type) {
-                const userId = document.getElementById('targetId').value;
-                const reason = document.getElementById('reason').value || 'بدون سبب';
+                const userId = document.getElementById('targetId').value.trim();
+                const reason = document.getElementById('reason').value.trim() || 'بدون سبب';
+                const minutes = parseInt(document.getElementById('timeoutDuration').value, 10) || 10;
                 if (!userId) return alert('الرجاء إدخال آيدي العضو');
                 if (confirm('تأكيد التنفيذ؟')) {
                     fetch('/api/action', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ type, userId, reason })
+                        body: JSON.stringify({ type, userId, reason, minutes })
                     }).then(res => res.json()).then(d => { alert(d.message); location.reload(); });
                 }
             }
 
             function manageRole(action) {
-                const userId = document.getElementById('roleUserId').value;
-                const roleId = document.getElementById('roleId').value;
+                const userId = document.getElementById('roleUserId').value.trim();
+                const roleId = document.getElementById('roleId').value.trim();
                 if (!userId || !roleId) return alert('أدخل آيدي العضو والرتبة');
                 fetch('/api/role', {
                     method: 'POST',
@@ -354,7 +395,7 @@ app.get('/actions', checkAuth, (req, res) => {
             }
 
             function sendBroadcast() {
-                const message = document.getElementById('broadcastMsg').value;
+                const message = document.getElementById('broadcastMsg').value.trim();
                 if (!message) return alert('اكتب الرسالة أولا');
                 if (confirm('تأكيد الإرسال للجميع؟')) {
                     fetch('/api/broadcast', {
@@ -373,22 +414,28 @@ app.get('/suspend', checkAuth, (req, res) => {
     const content = `
         <div class="box" style="max-width: 600px; margin: auto;">
             <h2>نظام إيقاف الخدمات</h2>
-            <p style="color: #94a3b8; font-size: 13px; margin-bottom: 15px;">سحب جميع رتب العضو وإعطائه رتبة إيقاف الخدمات مع إرسال رسالة خاصة له تلقائيا.</p>
+            <p style="color: #94a3b8; font-size: 13px; margin-bottom: 15px;">سحب جميع رتب العضو وإعطائه رتبة إيقاف الخدمات مع إرسال رسالة خاصة له تلقائيا، أو فك إيقاف الخدمات عنه.</p>
             <input type="text" id="suspendUserId" placeholder="أدخل آيدي العضو...">
-            <input type="text" id="suspendReason" placeholder="سبب إيقاف الخدمات...">
-            <button class="action-btn btn-ban" onclick="suspendUser()" style="width: 100%; padding: 12px;">إيقاف خدمات العضو الآن</button>
+            <input type="text" id="suspendReason" placeholder="سبب إيقاف الخدمات أو فك الإيقاف...">
+            <div class="btn-group">
+                <button class="action-btn btn-ban" onclick="suspendUser('suspend')" style="padding: 12px;">إيقاف خدمات العضو</button>
+                <button class="action-btn btn-green" onclick="suspendUser('unsuspend')" style="padding: 12px;">فك إيقاف الخدمات</button>
+            </div>
         </div>
 
         <script>
-            function suspendUser() {
-                const userId = document.getElementById('suspendUserId').value;
-                const reason = document.getElementById('suspendReason').value || 'بدون سبب محدد';
+            function suspendUser(mode) {
+                const userId = document.getElementById('suspendUserId').value.trim();
+                const reason = document.getElementById('suspendReason').value.trim() || 'بدون سبب محدد';
                 if (!userId) return alert('الرجاء إدخال آيدي العضو');
-                if (confirm('هل أنت متأكد من إيقاف خدمات هذا العضو وسحب جميع رتبه؟')) {
+                const confirmText = mode === 'suspend'
+                    ? 'هل أنت متأكد من إيقاف خدمات هذا العضو وسحب جميع رتبه؟'
+                    : 'هل أنت متأكد من فك إيقاف الخدمات عن هذا العضو؟';
+                if (confirm(confirmText)) {
                     fetch('/api/suspend', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ userId, reason })
+                        body: JSON.stringify({ userId, reason, mode })
                     }).then(res => res.json()).then(d => { alert(d.message); location.reload(); });
                 }
             }
@@ -398,12 +445,79 @@ app.get('/suspend', checkAuth, (req, res) => {
 });
 
 app.get('/logs', checkAuth, (req, res) => {
-    const all = liveLogs.map(l => `<li><span><strong>[${l.category}]</strong> ${l.message}</span> <span class="time">${l.time}</span></li>`).join('');
-    res.send(getLayout('السجلات', 'logs', `<div class="box"><h2>السجلات الكاملة</h2><ul class="log-list" style="max-height:450px;">${all}</ul></div>`, req.session.user));
+    const allItems = liveLogs.map((l, idx) =>
+        `<li data-cat="${l.category.toLowerCase()}" data-text="${(l.type + ' ' + l.message).toLowerCase()}"><span><strong>[${l.category}]</strong> ${l.message}</span> <span class="time">${l.time}</span></li>`
+    ).join('');
+
+    const content = `
+        <div class="box">
+            <h2>السجلات الكاملة</h2>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+                <input type="text" id="logSearch" placeholder="ابحث في السجلات..." oninput="filterLogs()" style="flex: 1; margin-bottom: 0; min-width: 180px;">
+                <select id="logCategoryFilter" onchange="filterLogs()" style="flex: 0 0 160px; margin-bottom: 0;">
+                    <option value="all">كل الفئات</option>
+                    <option value="actions">ACTIONS</option>
+                    <option value="roles">ROLES</option>
+                    <option value="bots">BOTS</option>
+                    <option value="system">SYSTEM</option>
+                </select>
+                <button class="action-btn btn-blue" onclick="exportLogs()" style="flex: 0 0 140px;">تصدير السجلات</button>
+            </div>
+            <ul class="log-list" id="fullLogList" style="max-height:450px;">${allItems || '<li style="color:#64748b;text-align:center;padding:12px;">لا توجد سجلات حاليا.</li>'}</ul>
+        </div>
+        <script>
+            function filterLogs() {
+                const q = document.getElementById('logSearch').value.trim().toLowerCase();
+                const cat = document.getElementById('logCategoryFilter').value;
+                const items = document.querySelectorAll('#fullLogList li[data-cat]');
+                items.forEach(li => {
+                    const matchCat = cat === 'all' || li.getAttribute('data-cat') === cat;
+                    const matchText = !q || li.getAttribute('data-text').includes(q);
+                    li.style.display = (matchCat && matchText) ? 'flex' : 'none';
+                });
+            }
+
+            function exportLogs() {
+                window.location.href = '/api/logs/export';
+            }
+        </script>
+    `;
+    res.send(getLayout('السجلات', 'logs', content, req.session.user));
+});
+
+app.get('/api/logs/export', checkAuth, (req, res) => {
+    const lines = liveLogs.map(l => `[${l.time}] [${l.category}] [${l.type}] ${l.message}`);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="tox-panel-logs.txt"');
+    res.send(lines.length ? lines.join('\n') : 'لا توجد سجلات مسجلة.');
+});
+
+app.get('/api/member/:id', checkAuth, async (req, res) => {
+    try {
+        const guild = await client.guilds.fetch(GUILD_ID);
+        const member = await guild.members.fetch(req.params.id).catch(() => null);
+        if (!member) {
+            return res.status(404).json({ message: 'العضو غير موجود في السيرفر.' });
+        }
+
+        const roles = member.roles.cache
+            .filter(r => r.id !== guild.id)
+            .sort((a, b) => b.position - a.position)
+            .map(r => r.name);
+
+        res.json({
+            id: member.id,
+            tag: member.user.tag,
+            joinedAt: member.joinedAt ? member.joinedAt.toLocaleDateString('ar-SA') : 'غير معروف',
+            roles
+        });
+    } catch (e) {
+        res.status(500).json({ message: 'حدث خطأ أثناء جلب بيانات العضو.' });
+    }
 });
 
 app.post('/api/action', checkAuth, async (req, res) => {
-    const { type, userId, reason } = req.body;
+    const { type, userId, reason, minutes } = req.body;
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
         const member = await guild.members.fetch(userId).catch(() => null);
@@ -411,13 +525,14 @@ app.post('/api/action', checkAuth, async (req, res) => {
 
         if (type === 'ban') {
             await member.ban({ reason });
-            addLog('BAN', `حظر ${member.user.tag}`, 'ACTIONS');
+            addLog('BAN', `حظر ${member.user.tag} - السبب: ${reason}`, 'ACTIONS');
         } else if (type === 'kick') {
             await member.kick(reason);
-            addLog('KICK', `طرد ${member.user.tag}`, 'ACTIONS');
+            addLog('KICK', `طرد ${member.user.tag} - السبب: ${reason}`, 'ACTIONS');
         } else if (type === 'timeout') {
-            await member.timeout(10 * 60 * 1000, reason);
-            addLog('TIMEOUT', `ميوت لـ ${member.user.tag}`, 'ACTIONS');
+            const mins = Number.isFinite(minutes) && minutes > 0 ? Math.min(minutes, 40320) : 10;
+            await member.timeout(mins * 60 * 1000, reason);
+            addLog('TIMEOUT', `ميوت (${mins} د) لـ ${member.user.tag} - السبب: ${reason}`, 'ACTIONS');
         } else {
             return res.status(400).json({ message: 'نوع إجراء غير معروف.' });
         }
@@ -452,11 +567,21 @@ app.post('/api/role', checkAuth, async (req, res) => {
 });
 
 app.post('/api/suspend', checkAuth, async (req, res) => {
-    const { userId, reason } = req.body;
+    const { userId, reason, mode } = req.body;
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
         const member = await guild.members.fetch(userId).catch(() => null);
         if (!member) return res.status(404).json({ message: 'العضو غير موجود في السيرفر.' });
+
+        if (mode === 'unsuspend') {
+            await member.roles.remove(SUSPEND_ROLE_ID).catch(() => {});
+            try {
+                await member.send(`تنبيه إداري:\nتم فك إيقاف الخدمات عنك في السيرفر.\nالسبب: ${reason}`);
+            } catch (err) {}
+
+            addLog('UNSUSPEND', `فك إيقاف الخدمات عن ${member.user.tag} - السبب: ${reason}`, 'ACTIONS');
+            return res.json({ message: 'تم فك إيقاف الخدمات بنجاح.' });
+        }
 
         const rolesToRemove = member.roles.cache.filter(r => r.id !== guild.id && r.managed === false);
         await member.roles.remove(rolesToRemove).catch(() => {});
