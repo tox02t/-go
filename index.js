@@ -1,4 +1,4 @@
-const { Client, GatewayIntentBits, Partials, ChannelType, PermissionFlagsBits } = require('discord.js');
+const { Client, GatewayIntentBits, Partials, ChannelType } = require('discord.js');
 const express = require('express');
 const session = require('express-session');
 
@@ -75,10 +75,10 @@ async function checkAuth(req, res, next) {
             return res.status(403).send(`
                 <html lang="ar" dir="rtl">
                 <head><meta charset="UTF-8"><title>غير موجود</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
-                <body style="background:#090d16;color:#fff;font-family:'Cairo';text-align:center;padding-top:100px;">
-                    <h1 style="color:#ef4444;">أنت لست موجودا في السيرفر</h1>
+                <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
+                    <h1 style="color:#f87171;">أنت لست موجودا في السيرفر</h1>
                     <p style="color:#94a3b8;margin-top:10px;">عذرا، البوت لا يراك داخل السيرفر الرئيسي أو أنك غير منضم إليه.</p>
-                    <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 20px;background:#38bdf8;color:#000;text-decoration:none;border-radius:8px;font-weight:bold;">تسجيل بحساب آخر</a>
+                    <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">تسجيل بحساب آخر</a>
                 </body>
                 </html>
             `);
@@ -91,10 +91,10 @@ async function checkAuth(req, res, next) {
             return res.send(`
                 <html lang="ar" dir="rtl">
                 <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
-                <body style="background:#090d16;color:#fff;font-family:'Cairo';text-align:center;padding-top:100px;">
-                    <h1 style="color:#ef4444;">غير مصرح لك بالدخول</h1>
+                <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
+                    <h1 style="color:#f87171;">غير مصرح لك بالدخول</h1>
                     <p style="color:#94a3b8;margin-top:10px;">عذرا، حسابك لا يحمل رتبة الإدارة المطلوبة (${REQUIRED_ROLE_NAME}) في السيرفر.</p>
-                    <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 20px;background:#38bdf8;color:#000;text-decoration:none;border-radius:8px;font-weight:bold;">تسجيل بحساب آخر</a>
+                    <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">تسجيل بحساب آخر</a>
                 </body>
                 </html>
             `);
@@ -116,14 +116,14 @@ function getLoginPage() {
     <html lang="ar" dir="rtl">
     <head>
         <meta charset="UTF-8"><title>تسجيل الدخول | TOX Panel</title>
-        <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700;900&display=swap" rel="stylesheet">
+        <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
         <style>
-            body { background: #090d16; color: #fff; font-family: 'Cairo', sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
-            .login-card { background: #0e1626; border: 1px solid #1e293b; padding: 40px; border-radius: 16px; text-align: center; width: 380px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
-            h1 { color: #38bdf8; font-size: 24px; margin-bottom: 10px; }
-            p { color: #94a3b8; font-size: 13px; margin-bottom: 25px; }
-            .btn-discord { background: #5865F2; color: white; padding: 12px 20px; border-radius: 10px; text-decoration: none; font-weight: 700; display: block; transition: 0.2s; }
-            .btn-discord:hover { background: #4752C4; }
+            body { background: radial-gradient(circle at top, #101d36 0%, #070b14 70%); color: #f8fafc; font-family: 'Cairo', sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+            .login-card { background: rgba(13, 21, 38, 0.95); border: 1px solid rgba(56, 189, 248, 0.2); padding: 40px 34px; border-radius: 16px; text-align: center; width: 390px; max-width: 92%; box-shadow: 0 20px 45px rgba(0,0,0,0.6); }
+            h1 { color: #38bdf8; font-size: 25px; font-weight: 900; margin-bottom: 10px; letter-spacing: 0.3px; }
+            p { color: #94a3b8; font-size: 13px; line-height: 1.7; margin-bottom: 26px; }
+            .btn-discord { background: #5865F2; color: #fff; padding: 12px 20px; border-radius: 10px; text-decoration: none; font-weight: 700; display: block; transition: background 0.2s ease, transform 0.2s ease; }
+            .btn-discord:hover { background: #4752C4; transform: translateY(-1px); }
         </style>
     </head>
     <body>
@@ -211,48 +211,53 @@ function getLayout(title, activePage, content, user) {
         <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
         <style>
             * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Cairo', sans-serif; }
-            body { background-color: #090d16; color: #f1f5f9; display: flex; height: 100vh; overflow: hidden; }
-            .sidebar { width: 260px; background: #0e1626; border-left: 1px solid #1e293b; display: flex; flex-direction: column; position: fixed; right: 0; top: 0; height: 100%; z-index: 1000; transition: 0.3s ease; }
-            .sidebar-header { padding: 20px; font-size: 18px; font-weight: 900; color: #38bdf8; border-bottom: 1px solid #1e293b; display: flex; justify-content: space-between; align-items: center; }
-            .close-menu { background: none; border: none; color: #ef4444; font-size: 22px; cursor: pointer; display: none; }
-            .sidebar-menu { list-style: none; padding: 20px 12px; flex: 1; }
-            .sidebar-menu li { padding: 12px 16px; margin-bottom: 8px; border-radius: 10px; font-weight: 600; color: #94a3b8; transition: 0.2s; }
-            .sidebar-menu li a { color: inherit; text-decoration: none; display: block; }
-            .sidebar-menu li:hover, .sidebar-menu li.active { background: #1e293b; color: #38bdf8; }
+            body { background-color: #070b14; color: #f1f5f9; display: flex; height: 100vh; overflow: hidden; }
+            .sidebar { width: 260px; background: #0c1424; border-left: 1px solid #1b2840; display: flex; flex-direction: column; position: fixed; right: 0; top: 0; height: 100%; z-index: 1000; transition: right 0.25s ease; }
+            .sidebar-header { padding: 20px 22px; font-size: 18px; font-weight: 900; color: #38bdf8; border-bottom: 1px solid #1b2840; display: flex; justify-content: space-between; align-items: center; }
+            .close-menu { background: none; border: none; color: #f87171; font-size: 20px; font-weight: 700; cursor: pointer; display: none; }
+            .sidebar-menu { list-style: none; padding: 18px 12px; flex: 1; }
+            .sidebar-menu li { margin-bottom: 7px; border-radius: 10px; font-weight: 600; font-size: 14px; color: #94a3b8; transition: background 0.2s ease, color 0.2s ease; }
+            .sidebar-menu li a { color: inherit; text-decoration: none; display: block; padding: 11px 15px; border-radius: 10px; }
+            .sidebar-menu li:hover, .sidebar-menu li.active { background: rgba(56, 189, 248, 0.12); color: #38bdf8; }
 
-            .sidebar-info { padding: 15px; border-top: 1px solid #1e293b; background: #090d16; font-size: 12px; color: #94a3b8; }
-            .sidebar-info p { margin-bottom: 6px; }
-            .sidebar-info span { color: #38bdf8; font-weight: 700; }
+            .sidebar-info { padding: 16px 18px; border-top: 1px solid #1b2840; background: #080d18; font-size: 12px; color: #94a3b8; }
+            .sidebar-info p { margin-bottom: 6px; display: flex; justify-content: space-between; }
+            .sidebar-info p:last-child { margin-bottom: 0; }
+            .sidebar-info span { color: #e2e8f0; font-weight: 700; }
 
             .main-content { flex: 1; margin-right: 260px; display: flex; flex-direction: column; height: 100vh; overflow-y: auto; width: calc(100% - 260px); }
-            .topbar { background: #0e1626; padding: 15px 25px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1e293b; position: sticky; top: 0; z-index: 900; }
-            .menu-toggle { background: none; border: none; color: #fff; font-size: 24px; cursor: pointer; display: none; }
-            .container { padding: 25px; max-width: 1200px; margin: auto; width: 100%; }
+            .topbar { background: rgba(12, 20, 36, 0.92); backdrop-filter: blur(8px); padding: 14px 26px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1b2840; position: sticky; top: 0; z-index: 900; }
+            .menu-toggle { background: #132038; border: 1px solid #223557; color: #e2e8f0; padding: 4px 11px; border-radius: 8px; font-size: 16px; font-weight: 700; cursor: pointer; display: none; }
+            .container { padding: 24px; max-width: 1180px; margin: 0 auto; width: 100%; }
 
-            .box { background: #0e1626; border: 1px solid #1e293b; padding: 20px; border-radius: 12px; margin-bottom: 20px; }
-            .box h2 { font-size: 16px; margin-bottom: 12px; color: #38bdf8; border-bottom: 1px solid #1e293b; padding-bottom: 8px; }
-            .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 20px; }
-            .stat-card { background: #090d16; border: 1px solid #1e293b; padding: 18px; border-radius: 10px; text-align: center; }
-            .stat-card .label { color: #94a3b8; font-size: 12px; margin-bottom: 6px; }
-            .stat-card .value { color: #38bdf8; font-size: 22px; font-weight: 900; }
-            input, select, textarea { width: 100%; padding: 10px 14px; margin-bottom: 10px; background: #090d16; border: 1px solid #1e293b; color: #fff; border-radius: 8px; font-size: 13px; outline: none; }
-            textarea { resize: vertical; height: 80px; }
+            .box { background: #0c1424; border: 1px solid #1b2840; padding: 20px; border-radius: 14px; margin-bottom: 18px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); }
+            .box h2 { font-size: 15px; font-weight: 800; margin-bottom: 14px; color: #38bdf8; border-bottom: 1px solid #1b2840; padding-bottom: 9px; }
+            .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 22px; }
+            .stat-card { background: #080d18; border: 1px solid #1b2840; padding: 18px; border-radius: 12px; text-align: center; }
+            .stat-card .label { color: #94a3b8; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
+            .stat-card .value { color: #38bdf8; font-size: 24px; font-weight: 900; }
+            input, select, textarea { width: 100%; padding: 10px 14px; margin-bottom: 10px; background: #080d18; border: 1px solid #1e2d48; color: #f8fafc; border-radius: 9px; font-size: 13px; outline: none; transition: border-color 0.2s ease; }
+            input:focus, select:focus, textarea:focus { border-color: #38bdf8; }
+            textarea { resize: vertical; height: 82px; }
             .btn-group { display: flex; gap: 8px; flex-wrap: wrap; }
-            button.action-btn { flex: 1; padding: 10px; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; color: #fff; font-size: 13px; transition: 0.2s; min-width: 90px; }
+            button.action-btn { flex: 1; padding: 10px 12px; border: none; border-radius: 9px; font-weight: 700; cursor: pointer; color: #fff; font-size: 13px; transition: opacity 0.2s ease, transform 0.15s ease; min-width: 90px; }
+            button.action-btn:hover { opacity: 0.92; transform: translateY(-1px); }
             .btn-ban { background: #dc2626; } .btn-kick { background: #d97706; } .btn-timeout { background: #7c3aed; }
-            .btn-green { background: #10b981; } .btn-blue { background: #0284c7; } .btn-gray { background: #334155; }
-            .log-list { list-style: none; overflow-y: auto; max-height: 250px; background: #090d16; padding: 10px; border-radius: 8px; border: 1px solid #1e293b; }
-            .log-list li { padding: 8px 6px; border-bottom: 1px solid #1e293b; font-size: 12px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-            .log-list .time { color: #64748b; font-size: 10px; background: #1e293b; padding: 2px 5px; border-radius: 4px; white-space: nowrap; }
-            .member-card { background: #090d16; border: 1px solid #1e293b; padding: 12px; border-radius: 8px; margin-top: 10px; font-size: 12px; color: #cbd5e1; display: none; }
+            .btn-green { background: #059669; } .btn-blue { background: #0284c7; } .btn-gray { background: #334155; }
+            .log-list { list-style: none; overflow-y: auto; max-height: 250px; background: #080d18; padding: 10px 12px; border-radius: 10px; border: 1px solid #1b2840; }
+            .log-list li { padding: 8px 6px; border-bottom: 1px solid #152036; font-size: 12px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+            .log-list li:last-child { border-bottom: none; }
+            .log-list .time { color: #94a3b8; font-size: 11px; background: #132038; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
+            .member-card { background: #080d18; border: 1px solid #1e2d48; padding: 12px 14px; border-radius: 10px; margin-top: 10px; font-size: 12px; line-height: 1.8; color: #cbd5e1; display: none; }
 
             @media(max-width: 900px) {
                 .sidebar { right: -260px; }
                 .sidebar.open { right: 0; }
                 .main-content { margin-right: 0; width: 100%; }
-                .menu-toggle { display: block; }
-                .close-menu { display: block; }
+                .menu-toggle { display: inline-block; }
+                .close-menu { display: inline-block; }
                 .stats-grid { grid-template-columns: 1fr; }
+                .container { padding: 16px; }
             }
         </style>
     </head>
@@ -260,14 +265,14 @@ function getLayout(title, activePage, content, user) {
         <div class="sidebar" id="sidebar">
             <div class="sidebar-header">
                 <span>TOX Panel</span>
-                <button class="close-menu" onclick="toggleSidebar()">x</button>
+                <button class="close-menu" onclick="toggleSidebar()">X</button>
             </div>
             <ul class="sidebar-menu">
                 <li class="${activePage === 'home' ? 'active' : ''}"><a href="/">الرئيسية</a></li>
                 <li class="${activePage === 'actions' ? 'active' : ''}"><a href="/actions">الإدارة والعقوبات</a></li>
                 <li class="${activePage === 'suspend' ? 'active' : ''}"><a href="/suspend">إيقاف الخدمات</a></li>
                 <li class="${activePage === 'logs' ? 'active' : ''}"><a href="/logs">السجلات المباشرة</a></li>
-                <li style="margin-top: 25px; background: #1e293b; text-align: center;"><a href="/logout" style="color: #ef4444;">تسجيل الخروج</a></li>
+                <li style="margin-top: 24px; background: rgba(239, 68, 68, 0.1); text-align: center;"><a href="/logout" style="color: #f87171;">تسجيل الخروج</a></li>
             </ul>
             <div class="sidebar-info">
                 <p>البوت: <span>${botName}</span></p>
@@ -278,8 +283,8 @@ function getLayout(title, activePage, content, user) {
         <main class="main-content">
             <header class="topbar">
                 <button class="menu-toggle" onclick="toggleSidebar()">=</button>
-                <div style="font-weight: 700; color: #38bdf8; font-size: 14px;">إدارة سيرفر ديسكورد</div>
-                <div style="font-size: 12px; background: #1e293b; padding: 5px 12px; border-radius: 15px; color: #38bdf8;">${status}</div>
+                <div style="font-weight: 800; color: #e2e8f0; font-size: 14px;">إدارة سيرفر ديسكورد</div>
+                <div style="font-size: 12px; font-weight: 700; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.25); padding: 5px 13px; border-radius: 16px; color: #38bdf8;">${status}</div>
             </header>
             <div class="container">${content}</div>
         </main>
@@ -313,9 +318,9 @@ app.get('/', checkAuth, async (req, res) => {
     } catch (e) {}
 
     const content = `
-        <div class="box" style="text-align: center; padding: 40px 20px; background: linear-gradient(135deg, #0e1626 0%, #111e38 100%); border: 1px solid #38bdf833; margin-top: 10px;">
-            <h2 style="color: #38bdf8; font-size: 22px; border: none; margin-bottom: 12px;">أهلا بك في لوحة تحكم الإدارة</h2>
-            <p style="color: #94a3b8; font-size: 15px; margin-bottom: 22px; line-height: 1.6;">تم تطوير الموقع من قبل المطور <strong>محمد الشمري</strong></p>
+        <div class="box" style="text-align: center; padding: 38px 22px; background: linear-gradient(160deg, #0d172a 0%, #09101d 100%); border: 1px solid #1e2f4d; margin-top: 8px;">
+            <h2 style="color: #38bdf8; font-size: 22px; border: none; margin-bottom: 10px; padding-bottom: 0;">أهلا بك في لوحة تحكم الإدارة</h2>
+            <p style="color: #94a3b8; font-size: 14px; margin-bottom: 24px; line-height: 1.7;">تم تطوير الموقع من قبل المطور <strong>محمد الشمري</strong></p>
             <div class="stats-grid">
                 <div class="stat-card">
                     <div class="label">إجمالي الأعضاء</div>
@@ -330,7 +335,7 @@ app.get('/', checkAuth, async (req, res) => {
                     <div class="value">${staffCount}</div>
                 </div>
             </div>
-            <a href="https://discord.gg/BfwgJXUsQR" target="_blank" style="display: inline-block; background: #5865F2; color: #fff; padding: 12px 25px; border-radius: 10px; text-decoration: none; font-weight: 700; font-size: 14px; transition: 0.2s;">ديسكورد للاستفسارات والتبليغ</a>
+            <a href="https://discord.gg/BfwgJXUsQR" target="_blank" style="display: inline-block; background: #5865F2; color: #fff; padding: 11px 24px; border-radius: 10px; text-decoration: none; font-weight: 700; font-size: 13px;">ديسكورد للاستفسارات والتبليغ</a>
         </div>
     `;
     res.send(getLayout('الرئيسية', 'home', content, req.session.user));
@@ -344,7 +349,7 @@ app.get('/actions', checkAuth, (req, res) => {
     };
 
     const content = `
-        <div class="box" style="margin-bottom: 20px;">
+        <div class="box" style="margin-bottom: 18px;">
             <h2>فحص معلومات عضو</h2>
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                 <input type="text" id="lookupUserId" placeholder="أدخل آيدي العضو للفحص قبل التنفيذ..." style="flex: 1; margin-bottom: 0; min-width: 200px;">
@@ -353,8 +358,8 @@ app.get('/actions', checkAuth, (req, res) => {
             <div id="memberInfoBox" class="member-card"></div>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 20px;">
-            <div class="box">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-bottom: 18px;">
+            <div class="box" style="margin-bottom: 0;">
                 <h2>العقوبات السريعة</h2>
                 <input type="text" id="targetId" placeholder="آيدي العضو...">
                 <input type="text" id="reason" placeholder="السبب...">
@@ -372,7 +377,7 @@ app.get('/actions', checkAuth, (req, res) => {
                 </div>
             </div>
 
-            <div class="box">
+            <div class="box" style="margin-bottom: 0;">
                 <h2>إعطاء / إزالة رتبة وفك الباند</h2>
                 <input type="text" id="roleUserId" placeholder="آيدي العضو...">
                 <input type="text" id="roleId" placeholder="آيدي الرتبة...">
@@ -389,15 +394,15 @@ app.get('/actions', checkAuth, (req, res) => {
             </div>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 20px;">
-            <div class="box">
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-bottom: 18px;">
+            <div class="box" style="margin-bottom: 0;">
                 <h2>تعديل الاسم المستعار لعضو</h2>
                 <input type="text" id="nickUserId" placeholder="آيدي العضو...">
                 <input type="text" id="nickValue" placeholder="الاسم الجديد (اتركه فارغا لإرجاع الاسم الأصلي)...">
                 <button class="action-btn btn-blue" onclick="updateNickname()" style="width: 100%;">تحديث الاسم</button>
             </div>
 
-            <div class="box">
+            <div class="box" style="margin-bottom: 0;">
                 <h2>إدارة الرومات (قفل / فتح / إنشاء)</h2>
                 <input type="text" id="channelId" placeholder="آيدي الروم لقفل أو فتح الروم...">
                 <div class="btn-group" style="margin-bottom: 12px;">
@@ -413,29 +418,29 @@ app.get('/actions', checkAuth, (req, res) => {
             </div>
         </div>
 
-        <div class="box" style="margin-bottom: 20px;">
+        <div class="box" style="margin-bottom: 18px;">
             <h2>إرسال رسالة إلى روم محدد</h2>
             <input type="text" id="msgChannelId" placeholder="آيدي الروم...">
             <textarea id="channelMsgContent" placeholder="اكتب نص الرسالة المرسلة للروم..."></textarea>
             <button class="action-btn btn-blue" onclick="sendChannelMessage()" style="width: 100%;">إرسال للروم</button>
         </div>
 
-        <div class="box" style="margin-bottom: 20px;">
+        <div class="box" style="margin-bottom: 18px;">
             <h2>إرسال رسالة خاصة لعضو محدد (DM)</h2>
             <input type="text" id="dmUserId" placeholder="آيدي العضو...">
             <textarea id="dmMsg" placeholder="اكتب الرسالة الخاصة هنا..."></textarea>
             <button class="action-btn btn-blue" onclick="sendDirectMessage()" style="width: 100%;">إرسال للعضو</button>
         </div>
 
-        <div class="box" style="margin-bottom: 20px;">
+        <div class="box" style="margin-bottom: 18px;">
             <h2>إرسال رسالة لجميع الأعضاء (DM)</h2>
             <textarea id="broadcastMsg" placeholder="اكتب رسالتك هنا..."></textarea>
             <button class="action-btn btn-green" onclick="sendBroadcast()" style="width: 100%;">إرسال للجميع الآن</button>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px;">
-            <div class="box"><h2>لوق الرتب</h2><ul class="log-list">${renderLogs('ROLES')}</ul></div>
-            <div class="box"><h2>لوق الإجراءات</h2><ul class="log-list">${renderLogs('ACTIONS')}</ul></div>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px;">
+            <div class="box" style="margin-bottom: 0;"><h2>لوق الرتب</h2><ul class="log-list">${renderLogs('ROLES')}</ul></div>
+            <div class="box" style="margin-bottom: 0;"><h2>لوق الإجراءات</h2><ul class="log-list">${renderLogs('ACTIONS')}</ul></div>
         </div>
 
         <script>
@@ -450,7 +455,7 @@ app.get('/actions', checkAuth, (req, res) => {
                     .then(res => res.json().then(d => ({ ok: res.ok, data: d })))
                     .then(({ ok, data }) => {
                         if (!ok) {
-                            box.innerHTML = '<span style="color:#ef4444;">' + data.message + '</span>';
+                            box.innerHTML = '<span style="color:#f87171;">' + data.message + '</span>';
                             return;
                         }
                         box.innerHTML =
@@ -460,7 +465,7 @@ app.get('/actions', checkAuth, (req, res) => {
                             '<p><strong>الرتب:</strong> ' + (data.roles.length ? data.roles.join(' ، ') : 'لا توجد رتب') + '</p>';
                     })
                     .catch(() => {
-                        box.innerHTML = '<span style="color:#ef4444;">تعذر جلب بيانات العضو.</span>';
+                        box.innerHTML = '<span style="color:#f87171;">تعذر جلب بيانات العضو.</span>';
                     });
             }
 
@@ -500,7 +505,7 @@ app.get('/actions', checkAuth, (req, res) => {
                     .then(res => res.json().then(d => ({ ok: res.ok, data: d })))
                     .then(({ ok, data }) => {
                         if (!ok) {
-                            box.innerHTML = '<span style="color:#ef4444;">' + data.message + '</span>';
+                            box.innerHTML = '<span style="color:#f87171;">' + data.message + '</span>';
                             return;
                         }
                         box.innerHTML =
@@ -508,7 +513,7 @@ app.get('/actions', checkAuth, (req, res) => {
                             '<p><strong>سبب الحظر:</strong> ' + data.reason + '</p>';
                     })
                     .catch(() => {
-                        box.innerHTML = '<span style="color:#ef4444;">تعذر فحص حالة الحظر.</span>';
+                        box.innerHTML = '<span style="color:#f87171;">تعذر فحص حالة الحظر.</span>';
                     });
             }
 
@@ -608,9 +613,9 @@ app.get('/actions', checkAuth, (req, res) => {
 
 app.get('/suspend', checkAuth, (req, res) => {
     const content = `
-        <div class="box" style="max-width: 600px; margin: auto;">
+        <div class="box" style="max-width: 600px; margin: 12px auto;">
             <h2>نظام إيقاف الخدمات</h2>
-            <p style="color: #94a3b8; font-size: 13px; margin-bottom: 15px;">سحب جميع رتب العضو وإعطائه رتبة إيقاف الخدمات مع إرسال رسالة خاصة له تلقائيا، أو فك إيقاف الخدمات عنه.</p>
+            <p style="color: #94a3b8; font-size: 13px; margin-bottom: 16px; line-height: 1.7;">سحب جميع رتب العضو وإعطائه رتبة إيقاف الخدمات مع إرسال رسالة خاصة له تلقائيا، أو فك إيقاف الخدمات عنه.</p>
             <input type="text" id="suspendUserId" placeholder="أدخل آيدي العضو...">
             <input type="text" id="suspendReason" placeholder="سبب إيقاف الخدمات أو فك الإيقاف...">
             <div class="btn-group">
@@ -648,7 +653,7 @@ app.get('/logs', checkAuth, (req, res) => {
     const content = `
         <div class="box">
             <h2>السجلات الكاملة</h2>
-            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
                 <input type="text" id="logSearch" placeholder="ابحث في السجلات..." oninput="filterLogs()" style="flex: 1; margin-bottom: 0; min-width: 180px;">
                 <select id="logCategoryFilter" onchange="filterLogs()" style="flex: 0 0 160px; margin-bottom: 0;">
                     <option value="all">كل الفئات</option>
