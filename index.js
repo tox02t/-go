@@ -24,13 +24,21 @@ function addLog(type, message, category = 'SYSTEM') {
     if (liveLogs.length > 200) liveLogs.pop();
 }
 
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+app.set('trust proxy', 1);
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
 app.use(session({
-    secret: 'tox-secure-oauth-key-2026',
+    secret: process.env.SESSION_SECRET || 'tox-secure-oauth-key-2026',
     resave: false,
     saveUninitialized: false,
-    cookie: { secure: false, maxAge: 24 * 60 * 60 * 1000 }
+    cookie: {
+        secure: 'auto',
+        maxAge: 24 * 60 * 60 * 1000
+    }
 }));
 
 const CLIENT_ID = process.env.CLIENT_ID;
@@ -59,7 +67,7 @@ async function checkAuth(req, res, next) {
         if (!GUILD_ID) {
             return res.status(500).send("خطأ: متغير GUILD_ID غير مضبوط في Render.");
         }
-        
+
         const guild = await client.guilds.fetch(GUILD_ID);
         const member = await guild.members.fetch(req.session.user.id).catch(() => null);
 
@@ -68,8 +76,8 @@ async function checkAuth(req, res, next) {
                 <html lang="ar" dir="rtl">
                 <head><meta charset="UTF-8"><title>غير موجود</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
                 <body style="background:#090d16;color:#fff;font-family:'Cairo';text-align:center;padding-top:100px;">
-                    <h1 style="color:#ef4444;">⛔ أنت لست موجوداً في السيرفر!</h1>
-                    <p style="color:#94a3b8;margin-top:10px;">عذراً، البوت لا يراك داخل السيرفر الرئيسي أو أنك غير منضم إليه.</p>
+                    <h1 style="color:#ef4444;">أنت لست موجودا في السيرفر</h1>
+                    <p style="color:#94a3b8;margin-top:10px;">عذرا، البوت لا يراك داخل السيرفر الرئيسي أو أنك غير منضم إليه.</p>
                     <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 20px;background:#38bdf8;color:#000;text-decoration:none;border-radius:8px;font-weight:bold;">تسجيل بحساب آخر</a>
                 </body>
                 </html>
@@ -84,8 +92,8 @@ async function checkAuth(req, res, next) {
                 <html lang="ar" dir="rtl">
                 <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
                 <body style="background:#090d16;color:#fff;font-family:'Cairo';text-align:center;padding-top:100px;">
-                    <h1 style="color:#ef4444;">⛔ غير مصرح لك بالدخول</h1>
-                    <p style="color:#94a3b8;margin-top:10px;">عذراً، حسابك لا يحمل رول الإدارة المطلوبة (${REQUIRED_ROLE_NAME}) في السيرفر.</p>
+                    <h1 style="color:#ef4444;">غير مصرح لك بالدخول</h1>
+                    <p style="color:#94a3b8;margin-top:10px;">عذرا، حسابك لا يحمل رتبة الإدارة المطلوبة (${REQUIRED_ROLE_NAME}) في السيرفر.</p>
                     <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 20px;background:#38bdf8;color:#000;text-decoration:none;border-radius:8px;font-weight:bold;">تسجيل بحساب آخر</a>
                 </body>
                 </html>
@@ -114,15 +122,18 @@ function getLoginPage() {
     </head>
     <body>
         <div class="login-card">
-            <h1>🛡️ TOX Panel</h1>
-            <p>لوحة التحكم محمية بنظام آمن. يرجى تسجيل الدخول بحسابك في ديسكورد للتحقق من صلاحيات (${REQUIRED_ROLE_NAME}).</p>
-            <a href="/auth/discord" class="btn-discord">تسجيل الدخول بواسطة Discord 🎮</a>
+            <h1>TOX Panel</h1>
+            <p>لوحة التحكم محمية بنظام تسجيل دخول. يرجى الدخول بحساب ديسكورد للتحقق من صلاحية (${REQUIRED_ROLE_NAME}).</p>
+            <a href="/auth/discord" class="btn-discord">تسجيل الدخول بواسطة Discord</a>
         </div>
     </body>
     </html>`;
 }
 
 app.get('/auth/discord', (req, res) => {
+    if (!CLIENT_ID) {
+        return res.status(500).send("خطأ: متغير CLIENT_ID غير مضبوط.");
+    }
     const redirectUri = getRedirectUri(req);
     const authUrl = `https://discord.com/api/oauth2/authorize?client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=identify%20guilds.members.read`;
     res.redirect(authUrl);
@@ -131,6 +142,10 @@ app.get('/auth/discord', (req, res) => {
 app.get('/auth/discord/callback', async (req, res) => {
     const code = req.query.code;
     if (!code) return res.redirect('/');
+
+    if (!CLIENT_ID || !CLIENT_SECRET) {
+        return res.status(500).send("خطأ: متغيرات CLIENT_ID أو CLIENT_SECRET غير مضبوطة.");
+    }
 
     try {
         const redirectUri = getRedirectUri(req);
@@ -173,7 +188,7 @@ app.get('/logout', (req, res) => {
 
 function getLayout(title, activePage, content, user) {
     const botName = client.user ? client.user.username : 'TOX Shield';
-    const status = client.isReady() ? 'متصل 🟢' : 'غير متصل 🔴';
+    const status = client.isReady() ? 'متصل' : 'غير متصل';
     const userName = user ? user.username : 'مشرف';
 
     return `
@@ -193,7 +208,7 @@ function getLayout(title, activePage, content, user) {
             .sidebar-menu li { padding: 12px 16px; margin-bottom: 8px; border-radius: 10px; font-weight: 600; color: #94a3b8; transition: 0.2s; }
             .sidebar-menu li a { color: inherit; text-decoration: none; display: block; }
             .sidebar-menu li:hover, .sidebar-menu li.active { background: #1e293b; color: #38bdf8; }
-            
+
             .sidebar-info { padding: 15px; border-top: 1px solid #1e293b; background: #090d16; font-size: 12px; color: #94a3b8; }
             .sidebar-info p { margin-bottom: 6px; }
             .sidebar-info span { color: #38bdf8; font-weight: 700; }
@@ -202,7 +217,7 @@ function getLayout(title, activePage, content, user) {
             .topbar { background: #0e1626; padding: 15px 25px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1e293b; position: sticky; top: 0; z-index: 900; }
             .menu-toggle { background: none; border: none; color: #fff; font-size: 24px; cursor: pointer; display: none; }
             .container { padding: 25px; max-width: 1200px; margin: auto; width: 100%; }
-            
+
             .box { background: #0e1626; border: 1px solid #1e293b; padding: 20px; border-radius: 12px; margin-bottom: 20px; }
             .box h2 { font-size: 16px; margin-bottom: 12px; color: #38bdf8; border-bottom: 1px solid #1e293b; padding-bottom: 8px; }
             input, select, textarea { width: 100%; padding: 10px 14px; margin-bottom: 10px; background: #090d16; border: 1px solid #1e293b; color: #fff; border-radius: 8px; font-size: 13px; outline: none; }
@@ -214,7 +229,7 @@ function getLayout(title, activePage, content, user) {
             .log-list { list-style: none; overflow-y: auto; max-height: 250px; background: #090d16; padding: 10px; border-radius: 8px; border: 1px solid #1e293b; }
             .log-list li { padding: 8px 6px; border-bottom: 1px solid #1e293b; font-size: 12px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; }
             .log-list .time { color: #64748b; font-size: 10px; background: #1e293b; padding: 2px 5px; border-radius: 4px; }
-            
+
             @media(max-width: 900px) {
                 .sidebar { right: -260px; }
                 .sidebar.open { right: 0; }
@@ -227,20 +242,20 @@ function getLayout(title, activePage, content, user) {
     <body>
         <div class="sidebar" id="sidebar">
             <div class="sidebar-header">
-                <span>🛡️ TOX Panel</span>
-                <button class="close-menu" onclick="toggleSidebar()">✕</button>
+                <span>TOX Panel</span>
+                <button class="close-menu" onclick="toggleSidebar()">x</button>
             </div>
             <ul class="sidebar-menu">
-                <li class="${activePage === 'home' ? 'active' : ''}"><a href="/">🏠 الرئيسية</a></li>
-                <li class="${activePage === 'actions' ? 'active' : ''}"><a href="/actions">⚡ الإدارة والعقوبات</a></li>
-                <li class="${activePage === 'suspend' ? 'active' : ''}"><a href="/suspend">⛔ إيقاف الخدمات</a></li>
-                <li class="${activePage === 'logs' ? 'active' : ''}"><a href="/logs">📜 السجلات المباشرة</a></li>
-                <li style="margin-top: 25px; background: #1e293b; text-align: center;"><a href="/logout" style="color: #ef4444;">🚪 تسجيل الخروج</a></li>
+                <li class="${activePage === 'home' ? 'active' : ''}"><a href="/">الرئيسية</a></li>
+                <li class="${activePage === 'actions' ? 'active' : ''}"><a href="/actions">الإدارة والعقوبات</a></li>
+                <li class="${activePage === 'suspend' ? 'active' : ''}"><a href="/suspend">إيقاف الخدمات</a></li>
+                <li class="${activePage === 'logs' ? 'active' : ''}"><a href="/logs">السجلات المباشرة</a></li>
+                <li style="margin-top: 25px; background: #1e293b; text-align: center;"><a href="/logout" style="color: #ef4444;">تسجيل الخروج</a></li>
             </ul>
             <div class="sidebar-info">
-                <p>🤖 البوت: <span>${botName}</span></p>
-                <p>👤 المشرف: <span>${userName}</span></p>
-                <p>👑 الصلاحية: <span>Management</span></p>
+                <p>البوت: <span>${botName}</span></p>
+                <p>المشرف: <span>${userName}</span></p>
+                <p>الصلاحية: <span>Management</span></p>
             </div>
         </div>
         <main class="main-content">
@@ -263,9 +278,9 @@ function getLayout(title, activePage, content, user) {
 app.get('/', checkAuth, (req, res) => {
     const content = `
         <div class="box" style="text-align: center; padding: 50px 20px; background: linear-gradient(135deg, #0e1626 0%, #111e38 100%); border: 1px solid #38bdf833; margin-top: 20px;">
-            <h2 style="color: #38bdf8; font-size: 22px; border: none; margin-bottom: 12px;">أهلاً بك في لوحة تحكم الإدارة</h2>
+            <h2 style="color: #38bdf8; font-size: 22px; border: none; margin-bottom: 12px;">أهلا بك في لوحة تحكم الإدارة</h2>
             <p style="color: #94a3b8; font-size: 15px; margin-bottom: 25px; line-height: 1.6;">تم تطوير الموقع من قبل المطور <strong>محمد الشمري</strong></p>
-            <a href="https://discord.gg/BfwgJXUsQR" target="_blank" style="display: inline-block; background: #5865F2; color: #fff; padding: 12px 25px; border-radius: 10px; text-decoration: none; font-weight: 700; font-size: 14px; transition: 0.2s;">💬 ديسكورد للاستفسارات والتبليغ</a>
+            <a href="https://discord.gg/BfwgJXUsQR" target="_blank" style="display: inline-block; background: #5865F2; color: #fff; padding: 12px 25px; border-radius: 10px; text-decoration: none; font-weight: 700; font-size: 14px; transition: 0.2s;">ديسكورد للاستفسارات والتبليغ</a>
         </div>
     `;
     res.send(getLayout('الرئيسية', 'home', content, req.session.user));
@@ -274,50 +289,50 @@ app.get('/', checkAuth, (req, res) => {
 app.get('/actions', checkAuth, (req, res) => {
     const renderLogs = (cat) => {
         const filtered = liveLogs.filter(l => l.category === cat);
-        if (filtered.length === 0) return '<li style="color:#64748b;text-align:center;padding:12px;">لا توجد سجلات حالياً...</li>';
+        if (filtered.length === 0) return '<li style="color:#64748b;text-align:center;padding:12px;">لا توجد سجلات حاليا...</li>';
         return filtered.map(l => `<li><span><strong>[${l.type}]</strong> ${l.message}</span> <span class="time">${l.time}</span></li>`).join('');
     };
 
     const content = `
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 20px;">
             <div class="box">
-                <h2>⚡ العقوبات السريعة</h2>
+                <h2>العقوبات السريعة</h2>
                 <input type="text" id="targetId" placeholder="آيدي العضو...">
                 <input type="text" id="reason" placeholder="السبب...">
                 <div class="btn-group">
-                    <button class="action-btn btn-ban" onclick="executeAction('ban')">باند 🚨</button>
-                    <button class="action-btn btn-kick" onclick="executeAction('kick')">طرد 👢</button>
-                    <button class="action-btn btn-timeout" onclick="executeAction('timeout')">ميوت ⏱️</button>
+                    <button class="action-btn btn-ban" onclick="executeAction('ban')">باند</button>
+                    <button class="action-btn btn-kick" onclick="executeAction('kick')">طرد</button>
+                    <button class="action-btn btn-timeout" onclick="executeAction('timeout')">ميوت</button>
                 </div>
             </div>
 
             <div class="box">
-                <h2>👑 إعطاء / إزالة رتبة</h2>
+                <h2>إعطاء / إزالة رتبة</h2>
                 <input type="text" id="roleUserId" placeholder="آيدي العضو...">
                 <input type="text" id="roleId" placeholder="آيدي الرتبة...">
                 <div class="btn-group">
-                    <button class="action-btn btn-green" onclick="manageRole('add')">إعطاء ✅</button>
-                    <button class="action-btn btn-ban" onclick="manageRole('remove')">إزالة ❌</button>
+                    <button class="action-btn btn-green" onclick="manageRole('add')">إعطاء</button>
+                    <button class="action-btn btn-ban" onclick="manageRole('remove')">إزالة</button>
                 </div>
             </div>
         </div>
 
         <div class="box" style="margin-bottom: 20px;">
-            <h2>📢 إرسال رسالة لجميع الأعضاء (DM)</h2>
+            <h2>إرسال رسالة لجميع الأعضاء (DM)</h2>
             <textarea id="broadcastMsg" placeholder="اكتب رسالتك هنا..."></textarea>
-            <button class="action-btn btn-green" onclick="sendBroadcast()" style="width: 100%;">إرسال للجميع الآن 🚀</button>
+            <button class="action-btn btn-green" onclick="sendBroadcast()" style="width: 100%;">إرسال للجميع الآن</button>
         </div>
 
         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px;">
-            <div class="box"><h2>👑 لوق الرتب</h2><ul class="log-list">${renderLogs('ROLES')}</ul></div>
-            <div class="box"><h2>⚙️ لوق الإجراءات</h2><ul class="log-list">${renderLogs('ACTIONS')}</ul></div>
+            <div class="box"><h2>لوق الرتب</h2><ul class="log-list">${renderLogs('ROLES')}</ul></div>
+            <div class="box"><h2>لوق الإجراءات</h2><ul class="log-list">${renderLogs('ACTIONS')}</ul></div>
         </div>
 
         <script>
             function executeAction(type) {
                 const userId = document.getElementById('targetId').value;
                 const reason = document.getElementById('reason').value || 'بدون سبب';
-                if (!userId) return alert('الرجاء إدخال آيدي العضو!');
+                if (!userId) return alert('الرجاء إدخال آيدي العضو');
                 if (confirm('تأكيد التنفيذ؟')) {
                     fetch('/api/action', {
                         method: 'POST',
@@ -330,7 +345,7 @@ app.get('/actions', checkAuth, (req, res) => {
             function manageRole(action) {
                 const userId = document.getElementById('roleUserId').value;
                 const roleId = document.getElementById('roleId').value;
-                if (!userId || !roleId) return alert('أدخل آيدي العضو والرتبة!');
+                if (!userId || !roleId) return alert('أدخل آيدي العضو والرتبة');
                 fetch('/api/role', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -340,7 +355,7 @@ app.get('/actions', checkAuth, (req, res) => {
 
             function sendBroadcast() {
                 const message = document.getElementById('broadcastMsg').value;
-                if (!message) return alert('اكتب الرسالة أولاً!');
+                if (!message) return alert('اكتب الرسالة أولا');
                 if (confirm('تأكيد الإرسال للجميع؟')) {
                     fetch('/api/broadcast', {
                         method: 'POST',
@@ -357,18 +372,18 @@ app.get('/actions', checkAuth, (req, res) => {
 app.get('/suspend', checkAuth, (req, res) => {
     const content = `
         <div class="box" style="max-width: 600px; margin: auto;">
-            <h2>⛔ نظام إيقاف الخدمات</h2>
-            <p style="color: #94a3b8; font-size: 13px; margin-bottom: 15px;">سحب جميع رتب العضو وإعطائه رتبة إيقاف الخدمات مع إرسال رسالة خاصة له تلقائياً.</p>
+            <h2>نظام إيقاف الخدمات</h2>
+            <p style="color: #94a3b8; font-size: 13px; margin-bottom: 15px;">سحب جميع رتب العضو وإعطائه رتبة إيقاف الخدمات مع إرسال رسالة خاصة له تلقائيا.</p>
             <input type="text" id="suspendUserId" placeholder="أدخل آيدي العضو...">
             <input type="text" id="suspendReason" placeholder="سبب إيقاف الخدمات...">
-            <button class="action-btn btn-ban" onclick="suspendUser()" style="width: 100%; padding: 12px;">إيقاف خدمات العضو الآن 🚨</button>
+            <button class="action-btn btn-ban" onclick="suspendUser()" style="width: 100%; padding: 12px;">إيقاف خدمات العضو الآن</button>
         </div>
 
         <script>
             function suspendUser() {
                 const userId = document.getElementById('suspendUserId').value;
                 const reason = document.getElementById('suspendReason').value || 'بدون سبب محدد';
-                if (!userId) return alert('الرجاء إدخال آيدي العضو!');
+                if (!userId) return alert('الرجاء إدخال آيدي العضو');
                 if (confirm('هل أنت متأكد من إيقاف خدمات هذا العضو وسحب جميع رتبه؟')) {
                     fetch('/api/suspend', {
                         method: 'POST',
@@ -384,7 +399,7 @@ app.get('/suspend', checkAuth, (req, res) => {
 
 app.get('/logs', checkAuth, (req, res) => {
     const all = liveLogs.map(l => `<li><span><strong>[${l.category}]</strong> ${l.message}</span> <span class="time">${l.time}</span></li>`).join('');
-    res.send(getLayout('السجلات', 'logs', `<div class="box"><h2>📜 السجلات الكاملة</h2><ul class="log-list" style="max-height:450px;">${all}</ul></div>`, req.session.user));
+    res.send(getLayout('السجلات', 'logs', `<div class="box"><h2>السجلات الكاملة</h2><ul class="log-list" style="max-height:450px;">${all}</ul></div>`, req.session.user));
 });
 
 app.post('/api/action', checkAuth, async (req, res) => {
@@ -394,10 +409,20 @@ app.post('/api/action', checkAuth, async (req, res) => {
         const member = await guild.members.fetch(userId).catch(() => null);
         if (!member) return res.status(404).json({ message: 'العضو غير موجود.' });
 
-        if (type === 'ban') { await member.ban({ reason }); addLog('BAN', `حظر ${member.user.tag}`, 'ACTIONS'); }
-        else if (type === 'kick') { await member.kick(reason); addLog('KICK', `طرد ${member.user.tag}`, 'ACTIONS'); }
-        else if (type === 'timeout') { await member.timeout(10*60*1000, reason); addLog('TIMEOUT', `ميوت لـ ${member.user.tag}`, 'ACTIONS'); }
-        res.json({ message: 'تم التنفيذ بنجاح!' });
+        if (type === 'ban') {
+            await member.ban({ reason });
+            addLog('BAN', `حظر ${member.user.tag}`, 'ACTIONS');
+        } else if (type === 'kick') {
+            await member.kick(reason);
+            addLog('KICK', `طرد ${member.user.tag}`, 'ACTIONS');
+        } else if (type === 'timeout') {
+            await member.timeout(10 * 60 * 1000, reason);
+            addLog('TIMEOUT', `ميوت لـ ${member.user.tag}`, 'ACTIONS');
+        } else {
+            return res.status(400).json({ message: 'نوع إجراء غير معروف.' });
+        }
+
+        res.json({ message: 'تم التنفيذ بنجاح.' });
     } catch (e) {
         res.status(500).json({ message: 'فشل التنفيذ، تأكد من صلاحيات البوت.' });
     }
@@ -415,11 +440,11 @@ app.post('/api/role', checkAuth, async (req, res) => {
         if (action === 'add') {
             await member.roles.add(role);
             addLog('ROLE', `إعطاء رتبة [${role.name}] لـ ${member.user.tag}`, 'ROLES');
-            res.json({ message: `تم إعطاء رتبة ${role.name} بنجاح!` });
+            res.json({ message: `تم إعطاء رتبة ${role.name} بنجاح.` });
         } else {
             await member.roles.remove(role);
             addLog('ROLE', `إزالة رتبة [${role.name}] من ${member.user.tag}`, 'ROLES');
-            res.json({ message: `تم إزالة رتبة ${role.name} بنجاح!` });
+            res.json({ message: `تم إزالة رتبة ${role.name} بنجاح.` });
         }
     } catch (e) {
         res.status(500).json({ message: 'فشل تعديل الرتبة، تأكد أن رتبة البوت أعلى.' });
@@ -433,20 +458,16 @@ app.post('/api/suspend', checkAuth, async (req, res) => {
         const member = await guild.members.fetch(userId).catch(() => null);
         if (!member) return res.status(404).json({ message: 'العضو غير موجود في السيرفر.' });
 
-        // سحب جميع الرتب ما عدا الرتبة الأساسية إن وجدت، وإضافة رتبة إيقاف الخدمات
         const rolesToRemove = member.roles.cache.filter(r => r.id !== guild.id && r.managed === false);
         await member.roles.remove(rolesToRemove).catch(() => {});
         await member.roles.add(SUSPEND_ROLE_ID);
 
-        // إرسال رسالة خاصة للعضو
         try {
-            await member.send(`⚠️ **تنبيه إداري:**\nتم إيقاف خدماتك في السيرفر.\n**السبب:** ${reason}`);
-        } catch (err) {
-            // العضو مقفل الخاص
-        }
+            await member.send(`تنبيه إداري:\nتم إيقاف خدماتك في السيرفر.\nالسبب: ${reason}`);
+        } catch (err) {}
 
         addLog('SUSPEND', `إيقاف خدمات العضو ${member.user.tag} - السبب: ${reason}`, 'ACTIONS');
-        res.json({ message: 'تم إيقاف خدمات العضو بنجاح وسحب رتبه!' });
+        res.json({ message: 'تم إيقاف خدمات العضو بنجاح وسحب رتبه.' });
     } catch (e) {
         res.status(500).json({ message: 'حدث خطأ، تأكد أن رتبة البوت أعلى من رتبة إيقاف الخدمات وبقية الرتب.' });
     }
@@ -461,16 +482,17 @@ app.post('/api/broadcast', checkAuth, async (req, res) => {
         const members = await guild.members.fetch();
         let successCount = 0;
 
-        for (const [id, member] of members) {
+        for (const [, member] of members) {
             if (!member.user.bot) {
                 try {
-                    await member.send(`📢 **رسالة إدارية:**\n\n${message}`);
+                    await member.send(`رسالة إدارية:\n\n${message}`);
                     successCount++;
                 } catch (err) {}
+                await sleep(250);
             }
         }
         addLog('BROADCAST', `إرسال رسالة لـ ${successCount} عضو`, 'ACTIONS');
-        res.json({ message: `تم الإرسال بنجاح إلى ${successCount} عضو!` });
+        res.json({ message: `تم الإرسال بنجاح إلى ${successCount} عضو.` });
     } catch (e) {
         res.status(500).json({ message: 'حدث خطأ أثناء الإرسال الجماعي.' });
     }
@@ -488,6 +510,6 @@ client.on('guildMemberAdd', m => {
     if (m.user.bot) addLog('BOT', `انضم بوت: ${m.user.tag}`, 'BOTS');
 });
 
-client.once('ready', () => console.log(`[BOT] ${client.user.tag} متصل وجاهز!`));
+client.once('clientReady', () => console.log(`[BOT] ${client.user.tag} متصل وجاهز`));
 app.listen(PORT, () => console.log(`[WEB] شغال على بورت ${PORT}`));
 client.login(process.env.TOKEN);
