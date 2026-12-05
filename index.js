@@ -1,9 +1,14 @@
 const { Client, GatewayIntentBits, Partials, ChannelType } = require('discord.js');
 const express = require('express');
 const session = require('express-session');
+const fs = require('fs');
+const path = require('path');
 
 const app = express();
 const PORT = process.env.PORT || 10000;
+
+const DATA_FILE = path.join(__dirname, 'permissions-data.json');
+const BACKUP_FILE = path.join(__dirname, 'permissions-data.bak.json');
 
 const client = new Client({
     intents: [
@@ -46,7 +51,7 @@ const ALL_PERMS = PERMISSION_KEYS.reduce((acc, p) => {
     return acc;
 }, {});
 
-const customRoles = {
+const DEFAULT_CUSTOM_ROLES = {
     'supervisor': {
         name: 'مشرف عام',
         permissions: {
@@ -64,7 +69,87 @@ const customRoles = {
     }
 };
 
-const userRoleAssignments = {};
+function sanitizePermissions(rawPerms) {
+    const clean = {};
+    PERMISSION_KEYS.forEach(p => {
+        clean[p.key] = Boolean(rawPerms && rawPerms[p.key]);
+    });
+    return clean;
+}
+
+function loadPermissionsStore() {
+    const fallback = {
+        customRoles: JSON.parse(JSON.stringify(DEFAULT_CUSTOM_ROLES)),
+        userRoleAssignments: {}
+    };
+
+    const candidates = [DATA_FILE, BACKUP_FILE];
+    for (const filePath of candidates) {
+        try {
+            if (!fs.existsSync(filePath)) continue;
+            const raw = fs.readFileSync(filePath, 'utf8');
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object') continue;
+
+            const rolesOut = {};
+            if (parsed.customRoles && typeof parsed.customRoles === 'object') {
+                for (const [roleId, roleData] of Object.entries(parsed.customRoles)) {
+                    if (roleData && typeof roleData.name === 'string' && roleData.name.trim()) {
+                        rolesOut[roleId] = {
+                            name: roleData.name.trim().slice(0, 40),
+                            permissions: sanitizePermissions(roleData.permissions)
+                        };
+                    }
+                }
+            }
+
+            const assignmentsOut = {};
+            if (parsed.userRoleAssignments && typeof parsed.userRoleAssignments === 'object') {
+                for (const [uid, rid] of Object.entries(parsed.userRoleAssignments)) {
+                    const cleanUid = String(uid || '').trim();
+                    if (cleanUid && typeof rid === 'string' && rolesOut[rid]) {
+                        assignmentsOut[cleanUid] = rid;
+                    }
+                }
+            }
+
+            return {
+                customRoles: Object.keys(rolesOut).length ? rolesOut : JSON.parse(JSON.stringify(DEFAULT_CUSTOM_ROLES)),
+                userRoleAssignments: assignmentsOut
+            };
+        } catch (err) {
+            console.error(`Failed loading permissions from ${filePath}:`, err.message);
+        }
+    }
+
+    return fallback;
+}
+
+const initialStore = loadPermissionsStore();
+const customRoles = initialStore.customRoles;
+const userRoleAssignments = initialStore.userRoleAssignments;
+
+function savePermissionsStore() {
+    try {
+        const payload = JSON.stringify({
+            customRoles,
+            userRoleAssignments
+        }, null, 2);
+
+        if (fs.existsSync(DATA_FILE)) {
+            try {
+                fs.copyFileSync(DATA_FILE, BACKUP_FILE);
+            } catch (e) {}
+        }
+
+        const tempFile = `${DATA_FILE}.tmp`;
+        fs.writeFileSync(tempFile, payload, 'utf8');
+        fs.renameSync(tempFile, DATA_FILE);
+    } catch (err) {
+        console.error('Failed saving permissions store:', err.message);
+        addLog('SYSTEM', `فشل حفظ ملف الصلاحيات: ${err.message}`, 'SYSTEM');
+    }
+}
 
 function makeRoleId(name) {
     const base = String(name || '')
@@ -1018,15 +1103,11 @@ app.post('/api/permissions/role/create', checkAuth, (req, res) => {
     }
 
     const roleId = makeRoleId(name);
-    const cleanPerms = {};
-    PERMISSION_KEYS.forEach(p => {
-        cleanPerms[p.key] = Boolean(permissions && permissions[p.key]);
-    });
-
     customRoles[roleId] = {
         name: String(name).trim().slice(0, 40),
-        permissions: cleanPerms
+        permissions: sanitizePermissions(permissions)
     };
+    savePermissionsStore();
 
     addLog('PERM_ROLE', `إنشاء صلاحية [${customRoles[roleId].name}] بواسطة ${req.session.user.username}`, 'AUTH');
     res.json({ message: `تم إنشاء الصلاحية [${customRoles[roleId].name}] بنجاح.` });
@@ -1048,6 +1129,7 @@ app.post('/api/permissions/role/delete', checkAuth, (req, res) => {
             delete userRoleAssignments[uid];
         }
     });
+    savePermissionsStore();
 
     addLog('PERM_ROLE', `حذف الصلاحية [${deletedName}] بواسطة ${req.session.user.username}`, 'AUTH');
     res.json({ message: 'تم حذف الصلاحية بنجاح.' });
@@ -1064,6 +1146,8 @@ app.post('/api/permissions/user/assign', checkAuth, (req, res) => {
     }
 
     userRoleAssignments[cleanId] = roleId;
+    savePermissionsStore();
+
     addLog('PERM_USER', `منح صلاحية [${customRoles[roleId].name}] للآيدي ${cleanId} بواسطة ${req.session.user.username}`, 'AUTH');
     res.json({ message: `تم منح صلاحية ${customRoles[roleId].name} للآيدي ${cleanId}.` });
 });
@@ -1079,6 +1163,8 @@ app.post('/api/permissions/user/revoke', checkAuth, (req, res) => {
     }
 
     delete userRoleAssignments[cleanId];
+    savePermissionsStore();
+
     addLog('PERM_USER', `سحب الصلاحية المخصصة عن الآيدي ${cleanId} بواسطة ${req.session.user.username}`, 'AUTH');
     res.json({ message: 'تم سحب الصلاحية بنجاح.' });
 });
