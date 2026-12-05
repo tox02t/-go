@@ -1,4 +1,4 @@
-const { Client, GatewayIntentBits, Partials } = require('discord.js');
+const { Client, GatewayIntentBits, Partials, ChannelType, PermissionFlagsBits } = require('discord.js');
 const express = require('express');
 const session = require('express-session');
 
@@ -99,6 +99,12 @@ async function checkAuth(req, res, next) {
                 </html>
             `);
         }
+
+        if (!req.session.loggedAccess) {
+            req.session.loggedAccess = true;
+            addLog('LOGIN', `دخول المشرف ${req.session.user.username} (${req.session.user.id})`, 'AUTH');
+        }
+
         next();
     } catch (e) {
         return res.status(500).send("خطأ في السيرفر: " + e.message);
@@ -173,6 +179,7 @@ app.get('/auth/discord/callback', async (req, res) => {
 
         const userData = await userResponse.json();
         req.session.user = userData;
+        req.session.loggedAccess = false;
         res.redirect('/');
     } catch (error) {
         console.error("Auth Callback Exception:", error);
@@ -181,7 +188,11 @@ app.get('/auth/discord/callback', async (req, res) => {
 });
 
 app.get('/logout', (req, res) => {
+    const currentUser = req.session.user;
     req.session.destroy(() => {
+        if (currentUser) {
+            addLog('LOGOUT', `خروج المشرف ${currentUser.username} (${currentUser.id})`, 'AUTH');
+        }
         res.redirect('/');
     });
 });
@@ -369,9 +380,44 @@ app.get('/actions', checkAuth, (req, res) => {
                     <button class="action-btn btn-green" onclick="manageRole('add')">إعطاء</button>
                     <button class="action-btn btn-ban" onclick="manageRole('remove')">إزالة</button>
                 </div>
-                <input type="text" id="unbanUserId" placeholder="آيدي العضو لفك الباند...">
-                <button class="action-btn btn-blue" onclick="unbanUser()" style="width: 100%;">فك الباند</button>
+                <input type="text" id="unbanUserId" placeholder="آيدي العضو لفك الباند أو فحص الحظر...">
+                <div class="btn-group">
+                    <button class="action-btn btn-gray" onclick="checkBan()">فحص الحظر</button>
+                    <button class="action-btn btn-blue" onclick="unbanUser()">فك الباند</button>
+                </div>
+                <div id="banInfoBox" class="member-card"></div>
             </div>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 20px;">
+            <div class="box">
+                <h2>تعديل الاسم المستعار لعضو</h2>
+                <input type="text" id="nickUserId" placeholder="آيدي العضو...">
+                <input type="text" id="nickValue" placeholder="الاسم الجديد (اتركه فارغا لإرجاع الاسم الأصلي)...">
+                <button class="action-btn btn-blue" onclick="updateNickname()" style="width: 100%;">تحديث الاسم</button>
+            </div>
+
+            <div class="box">
+                <h2>إدارة الرومات (قفل / فتح / إنشاء)</h2>
+                <input type="text" id="channelId" placeholder="آيدي الروم لقفل أو فتح الروم...">
+                <div class="btn-group" style="margin-bottom: 12px;">
+                    <button class="action-btn btn-ban" onclick="lockChannel('lock')">قفل الروم</button>
+                    <button class="action-btn btn-green" onclick="lockChannel('unlock')">فتح الروم</button>
+                </div>
+                <input type="text" id="newChannelName" placeholder="اسم الروم الجديد...">
+                <select id="newChannelType">
+                    <option value="text">روم كتابي</option>
+                    <option value="voice">روم صوتي</option>
+                </select>
+                <button class="action-btn btn-blue" onclick="createChannel()" style="width: 100%;">إنشاء روم</button>
+            </div>
+        </div>
+
+        <div class="box" style="margin-bottom: 20px;">
+            <h2>إرسال رسالة إلى روم محدد</h2>
+            <input type="text" id="msgChannelId" placeholder="آيدي الروم...">
+            <textarea id="channelMsgContent" placeholder="اكتب نص الرسالة المرسلة للروم..."></textarea>
+            <button class="action-btn btn-blue" onclick="sendChannelMessage()" style="width: 100%;">إرسال للروم</button>
         </div>
 
         <div class="box" style="margin-bottom: 20px;">
@@ -409,6 +455,7 @@ app.get('/actions', checkAuth, (req, res) => {
                         }
                         box.innerHTML =
                             '<p><strong>الاسم:</strong> ' + data.tag + ' (' + data.id + ')</p>' +
+                            '<p><strong>الاسم داخل السيرفر:</strong> ' + data.nickname + '</p>' +
                             '<p><strong>تاريخ الدخول:</strong> ' + data.joinedAt + '</p>' +
                             '<p><strong>الرتب:</strong> ' + (data.roles.length ? data.roles.join(' ، ') : 'لا توجد رتب') + '</p>';
                     })
@@ -442,6 +489,29 @@ app.get('/actions', checkAuth, (req, res) => {
                 }).then(res => res.json()).then(d => { alert(d.message); location.reload(); });
             }
 
+            function checkBan() {
+                const userId = document.getElementById('unbanUserId').value.trim();
+                const box = document.getElementById('banInfoBox');
+                if (!userId) return alert('الرجاء إدخال آيدي العضو');
+                box.style.display = 'block';
+                box.innerHTML = 'جاري فحص الحظر...';
+
+                fetch('/api/ban/' + encodeURIComponent(userId))
+                    .then(res => res.json().then(d => ({ ok: res.ok, data: d })))
+                    .then(({ ok, data }) => {
+                        if (!ok) {
+                            box.innerHTML = '<span style="color:#ef4444;">' + data.message + '</span>';
+                            return;
+                        }
+                        box.innerHTML =
+                            '<p><strong>الحالة:</strong> محظور (' + data.tag + ')</p>' +
+                            '<p><strong>سبب الحظر:</strong> ' + data.reason + '</p>';
+                    })
+                    .catch(() => {
+                        box.innerHTML = '<span style="color:#ef4444;">تعذر فحص حالة الحظر.</span>';
+                    });
+            }
+
             function unbanUser() {
                 const userId = document.getElementById('unbanUserId').value.trim();
                 if (!userId) return alert('الرجاء إدخال آيدي العضو');
@@ -452,6 +522,57 @@ app.get('/actions', checkAuth, (req, res) => {
                         body: JSON.stringify({ userId })
                     }).then(res => res.json()).then(d => { alert(d.message); location.reload(); });
                 }
+            }
+
+            function updateNickname() {
+                const userId = document.getElementById('nickUserId').value.trim();
+                const nickname = document.getElementById('nickValue').value.trim();
+                if (!userId) return alert('الرجاء إدخال آيدي العضو');
+                fetch('/api/nickname', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ userId, nickname })
+                }).then(res => res.json()).then(d => { alert(d.message); location.reload(); });
+            }
+
+            function lockChannel(mode) {
+                const channelId = document.getElementById('channelId').value.trim();
+                if (!channelId) return alert('الرجاء إدخال آيدي الروم');
+                fetch('/api/channel/lock', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ channelId, mode })
+                }).then(res => res.json()).then(d => { alert(d.message); location.reload(); });
+            }
+
+            function createChannel() {
+                const name = document.getElementById('newChannelName').value.trim();
+                const type = document.getElementById('newChannelType').value;
+                if (!name) return alert('الرجاء إدخال اسم الروم');
+                fetch('/api/channel/create', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name, type })
+                }).then(res => res.json()).then(d => {
+                    alert(d.message);
+                    if (res.ok) document.getElementById('newChannelName').value = '';
+                    location.reload();
+                });
+            }
+
+            function sendChannelMessage() {
+                const channelId = document.getElementById('msgChannelId').value.trim();
+                const message = document.getElementById('channelMsgContent').value.trim();
+                if (!channelId || !message) return alert('أدخل آيدي الروم واكتب الرسالة');
+                fetch('/api/channel/message', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ channelId, message })
+                }).then(res => res.json()).then(d => {
+                    alert(d.message);
+                    if (res.ok) document.getElementById('channelMsgContent').value = '';
+                    location.reload();
+                });
             }
 
             function sendDirectMessage() {
@@ -533,6 +654,7 @@ app.get('/logs', checkAuth, (req, res) => {
                     <option value="all">كل الفئات</option>
                     <option value="actions">ACTIONS</option>
                     <option value="roles">ROLES</option>
+                    <option value="auth">AUTH</option>
                     <option value="bots">BOTS</option>
                     <option value="system">SYSTEM</option>
                 </select>
@@ -583,11 +705,30 @@ app.get('/api/member/:id', checkAuth, async (req, res) => {
         res.json({
             id: member.id,
             tag: member.user.tag,
+            nickname: member.nickname || 'لا يوجد',
             joinedAt: member.joinedAt ? member.joinedAt.toLocaleDateString('ar-SA') : 'غير معروف',
             roles
         });
     } catch (e) {
         res.status(500).json({ message: 'حدث خطأ أثناء جلب بيانات العضو.' });
+    }
+});
+
+app.get('/api/ban/:id', checkAuth, async (req, res) => {
+    try {
+        const guild = await client.guilds.fetch(GUILD_ID);
+        const banInfo = await guild.bans.fetch(req.params.id).catch(() => null);
+        if (!banInfo) {
+            return res.status(404).json({ message: 'هذا العضو غير محظور حاليا.' });
+        }
+
+        res.json({
+            id: banInfo.user.id,
+            tag: banInfo.user.tag,
+            reason: banInfo.reason || 'بدون سبب مسجل'
+        });
+    } catch (e) {
+        res.status(500).json({ message: 'حدث خطأ أثناء فحص الحظر.' });
     }
 });
 
@@ -658,6 +799,88 @@ app.post('/api/unban', checkAuth, async (req, res) => {
         res.json({ message: 'تم فك الباند بنجاح.' });
     } catch (e) {
         res.status(500).json({ message: 'فشل فك الباند، تأكد من صلاحيات البوت.' });
+    }
+});
+
+app.post('/api/nickname', checkAuth, async (req, res) => {
+    const { userId, nickname } = req.body;
+    try {
+        const guild = await client.guilds.fetch(GUILD_ID);
+        const member = await guild.members.fetch(userId).catch(() => null);
+        if (!member) return res.status(404).json({ message: 'العضو غير موجود في السيرفر.' });
+
+        const newNick = nickname ? nickname.slice(0, 32) : null;
+        await member.setNickname(newNick);
+        addLog('NICKNAME', `تعديل اسم ${member.user.tag} إلى: ${newNick || 'الاسم الأصلي'}`, 'ACTIONS');
+        res.json({ message: 'تم تحديث الاسم بنجاح.' });
+    } catch (e) {
+        res.status(500).json({ message: 'فشل تعديل الاسم، تأكد من صلاحيات البوت وترتيب رتبته.' });
+    }
+});
+
+app.post('/api/channel/lock', checkAuth, async (req, res) => {
+    const { channelId, mode } = req.body;
+    try {
+        const guild = await client.guilds.fetch(GUILD_ID);
+        const channel = await guild.channels.fetch(channelId).catch(() => null);
+        if (!channel || !channel.permissionOverwrites) {
+            return res.status(404).json({ message: 'الروم غير موجود أو لا يدعم القفل.' });
+        }
+
+        const allowSend = mode === 'unlock' ? null : false;
+        await channel.permissionOverwrites.edit(guild.roles.everyone, {
+            SendMessages: allowSend
+        });
+
+        if (mode === 'unlock') {
+            addLog('UNLOCK', `فتح الروم #${channel.name} (${channel.id})`, 'ACTIONS');
+            return res.json({ message: 'تم فتح الروم بنجاح.' });
+        }
+
+        addLog('LOCK', `قفل الروم #${channel.name} (${channel.id})`, 'ACTIONS');
+        res.json({ message: 'تم قفل الروم بنجاح.' });
+    } catch (e) {
+        res.status(500).json({ message: 'فشل تعديل حالة الروم، تأكد من صلاحيات البوت.' });
+    }
+});
+
+app.post('/api/channel/create', checkAuth, async (req, res) => {
+    const { name, type } = req.body;
+    if (!name) return res.status(400).json({ message: 'اسم الروم مطلوب.' });
+
+    try {
+        const guild = await client.guilds.fetch(GUILD_ID);
+        const channelType = type === 'voice' ? ChannelType.GuildVoice : ChannelType.GuildText;
+        const created = await guild.channels.create({
+            name: name.slice(0, 100),
+            type: channelType
+        });
+
+        addLog('CHANNEL_CREATE', `إنشاء روم ${created.name} (${created.id})`, 'ACTIONS');
+        res.json({ message: `تم إنشاء الروم ${created.name} بنجاح.` });
+    } catch (e) {
+        res.status(500).json({ message: 'فشل إنشاء الروم، تأكد من صلاحيات البوت.' });
+    }
+});
+
+app.post('/api/channel/message', checkAuth, async (req, res) => {
+    const { channelId, message } = req.body;
+    if (!channelId || !message) {
+        return res.status(400).json({ message: 'أدخل آيدي الروم ونص الرسالة.' });
+    }
+
+    try {
+        const guild = await client.guilds.fetch(GUILD_ID);
+        const channel = await guild.channels.fetch(channelId).catch(() => null);
+        if (!channel || !channel.isTextBased()) {
+            return res.status(404).json({ message: 'الروم غير موجود أو لا يقبل الرسائل النصية.' });
+        }
+
+        await channel.send(message);
+        addLog('CHANNEL_MSG', `إرسال رسالة إلى #${channel.name} (${channel.id})`, 'ACTIONS');
+        res.json({ message: 'تم إرسال الرسالة إلى الروم بنجاح.' });
+    } catch (e) {
+        res.status(500).json({ message: 'فشل إرسال الرسالة إلى الروم.' });
     }
 });
 
