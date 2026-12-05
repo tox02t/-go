@@ -445,7 +445,7 @@ app.get('/suspend', checkAuth, (req, res) => {
 });
 
 app.get('/logs', checkAuth, (req, res) => {
-    const allItems = liveLogs.map((l, idx) =>
+    const allItems = liveLogs.map((l) =>
         `<li data-cat="${l.category.toLowerCase()}" data-text="${(l.type + ' ' + l.message).toLowerCase()}"><span><strong>[${l.category}]</strong> ${l.message}</span> <span class="time">${l.time}</span></li>`
     ).join('');
 
