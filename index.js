@@ -24,6 +24,8 @@ const ALERTS_FILE = path.join(DATA_DIR, 'alerts-data.json');
 const REQUESTS_FILE = path.join(DATA_DIR, 'requests-data.json');
 const PROFILES_FILE = path.join(DATA_DIR, 'profiles-data.json');
 const ALERT_CHANNEL_ID = '1572146302039367741';
+const STORAGE_CHANNEL_ID = process.env.STORAGE_CHANNEL_ID || '';
+const STORAGE_CHANNEL_NAME = 'tox-panel-storage';
 
 const client = new Client({
     intents: [
@@ -386,8 +388,42 @@ function sanitizePermissions(rawPerms) {
     return clean;
 }
 
+function parsePermissionsPayload(parsed) {
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    const rolesOut = {};
+    if (parsed.customRoles && typeof parsed.customRoles === 'object') {
+        for (const [roleId, roleData] of Object.entries(parsed.customRoles)) {
+            if (roleData && typeof roleData.name === 'string' && roleData.name.trim()) {
+                rolesOut[roleId] = {
+                    name: roleData.name.trim().slice(0, 40),
+                    permissions: sanitizePermissions(roleData.permissions)
+                };
+            }
+        }
+    }
+
+    const assignmentsOut = {};
+    if (parsed.userRoleAssignments && typeof parsed.userRoleAssignments === 'object') {
+        for (const [uid, rid] of Object.entries(parsed.userRoleAssignments)) {
+            const cleanUid = String(uid || '').trim();
+            if (cleanUid && typeof rid === 'string' && rolesOut[rid]) {
+                assignmentsOut[cleanUid] = rid;
+            }
+        }
+    }
+
+    return {
+        savedAt: Number(parsed.savedAt) || 0,
+        customRoles: Object.keys(rolesOut).length ? rolesOut : JSON.parse(JSON.stringify(DEFAULT_CUSTOM_ROLES)),
+        userRoleAssignments: assignmentsOut
+    };
+}
+
 function loadPermissionsStore() {
     const fallback = {
+        savedAt: 0,
+        hadLocalFile: false,
         customRoles: JSON.parse(JSON.stringify(DEFAULT_CUSTOM_ROLES)),
         userRoleAssignments: {}
     };
@@ -398,34 +434,13 @@ function loadPermissionsStore() {
             if (!fs.existsSync(filePath)) continue;
             const raw = fs.readFileSync(filePath, 'utf8');
             const parsed = JSON.parse(raw);
-            if (!parsed || typeof parsed !== 'object') continue;
-
-            const rolesOut = {};
-            if (parsed.customRoles && typeof parsed.customRoles === 'object') {
-                for (const [roleId, roleData] of Object.entries(parsed.customRoles)) {
-                    if (roleData && typeof roleData.name === 'string' && roleData.name.trim()) {
-                        rolesOut[roleId] = {
-                            name: roleData.name.trim().slice(0, 40),
-                            permissions: sanitizePermissions(roleData.permissions)
-                        };
-                    }
-                }
+            const clean = parsePermissionsPayload(parsed);
+            if (clean) {
+                return {
+                    ...clean,
+                    hadLocalFile: true
+                };
             }
-
-            const assignmentsOut = {};
-            if (parsed.userRoleAssignments && typeof parsed.userRoleAssignments === 'object') {
-                for (const [uid, rid] of Object.entries(parsed.userRoleAssignments)) {
-                    const cleanUid = String(uid || '').trim();
-                    if (cleanUid && typeof rid === 'string' && rolesOut[rid]) {
-                        assignmentsOut[cleanUid] = rid;
-                    }
-                }
-            }
-
-            return {
-                customRoles: Object.keys(rolesOut).length ? rolesOut : JSON.parse(JSON.stringify(DEFAULT_CUSTOM_ROLES)),
-                userRoleAssignments: assignmentsOut
-            };
         } catch (err) {
             console.error(`Failed loading permissions from ${filePath}:`, err.message);
         }
@@ -435,12 +450,137 @@ function loadPermissionsStore() {
 }
 
 const initialStore = loadPermissionsStore();
-const customRoles = initialStore.customRoles;
-const userRoleAssignments = initialStore.userRoleAssignments;
+let customRoles = initialStore.customRoles;
+let userRoleAssignments = initialStore.userRoleAssignments;
+let localPermsSavedAt = initialStore.savedAt;
+const hadLocalPermsAtBoot = initialStore.hadLocalFile;
 
-function savePermissionsStore() {
+async function getStorageChannel() {
+    if (!client.isReady()) return null;
+
     try {
+        if (STORAGE_CHANNEL_ID) {
+            let ch = client.channels.cache.get(STORAGE_CHANNEL_ID);
+            if (!ch) ch = await client.channels.fetch(STORAGE_CHANNEL_ID).catch(() => null);
+            if (ch && ch.isTextBased()) return ch;
+        }
+
+        if (!GUILD_ID) return null;
+        const guild = await client.guilds.fetch(GUILD_ID).catch(() => null);
+        if (!guild) return null;
+
+        await guild.channels.fetch().catch(() => null);
+        let storageChannel = guild.channels.cache.find(
+            c => c.type === ChannelType.GuildText && c.name === STORAGE_CHANNEL_NAME
+        );
+
+        if (!storageChannel && guild.members.me && guild.members.me.permissions.has('ManageChannels')) {
+            const overwrites = [
+                {
+                    id: guild.roles.everyone.id,
+                    deny: ['ViewChannel', 'SendMessages']
+                },
+                {
+                    id: client.user.id,
+                    allow: ['ViewChannel', 'SendMessages', 'ReadMessageHistory', 'ManageMessages']
+                }
+            ];
+            storageChannel = await guild.channels.create({
+                name: STORAGE_CHANNEL_NAME,
+                type: ChannelType.GuildText,
+                permissionOverwrites: overwrites
+            }).catch(() => null);
+        }
+
+        return storageChannel && storageChannel.isTextBased() ? storageChannel : null;
+    } catch (err) {
+        console.error('Failed getting storage channel:', err.message);
+        return null;
+    }
+}
+
+let discordPermsSyncQueue = Promise.resolve();
+
+function queueDiscordPermsBackup(payload) {
+    discordPermsSyncQueue = discordPermsSyncQueue.then(async () => {
+        try {
+            const channel = await getStorageChannel();
+            if (!channel) return;
+
+            const oldMsgs = await channel.messages.fetch({ limit: 10 }).catch(() => null);
+            const buffer = Buffer.from(JSON.stringify(payload, null, 2), 'utf8');
+
+            await channel.send({
+                content: `TOX_PERMS_BACKUP:${payload.savedAt}`,
+                files: [{ attachment: buffer, name: 'permissions-data.json' }]
+            });
+
+            if (oldMsgs && oldMsgs.size) {
+                for (const [, msg] of oldMsgs) {
+                    if (msg.author && msg.author.id === client.user.id && msg.content && msg.content.startsWith('TOX_PERMS_BACKUP')) {
+                        await msg.delete().catch(() => null);
+                    }
+                }
+            }
+        } catch (err) {
+            console.error('Failed backing up permissions to Discord:', err.message);
+        }
+    });
+}
+
+async function syncPermissionsFromDiscord() {
+    try {
+        const channel = await getStorageChannel();
+        if (!channel) return;
+
+        const msgs = await channel.messages.fetch({ limit: 15 }).catch(() => null);
+        if (!msgs || !msgs.size) {
+            if (Object.keys(userRoleAssignments).length > 0 || Object.keys(customRoles).length > 1) {
+                queueDiscordPermsBackup({
+                    savedAt: localPermsSavedAt || Date.now(),
+                    customRoles,
+                    userRoleAssignments
+                });
+            }
+            return;
+        }
+
+        const backupMsg = msgs.find(
+            m => m.content && m.content.startsWith('TOX_PERMS_BACKUP') && m.attachments && m.attachments.size > 0
+        );
+        if (!backupMsg) return;
+
+        const attachment = backupMsg.attachments.find(a => a.name === 'permissions-data.json') || backupMsg.attachments.first();
+        if (!attachment || !attachment.url) return;
+
+        const resp = await fetch(attachment.url);
+        if (!resp.ok) return;
+        const text = await resp.text();
+        const parsed = JSON.parse(text);
+        const restored = parsePermissionsPayload(parsed);
+        if (!restored) return;
+
+        if (!hadLocalPermsAtBoot || restored.savedAt > localPermsSavedAt) {
+            customRoles = restored.customRoles;
+            userRoleAssignments = restored.userRoleAssignments;
+            localPermsSavedAt = restored.savedAt || Date.now();
+            writeJsonAtomic(PERMS_FILE, {
+                savedAt: localPermsSavedAt,
+                customRoles,
+                userRoleAssignments
+            });
+            console.log('[PERMS] Restored permissions store from Discord backup.');
+        }
+    } catch (err) {
+        console.error('Failed syncing permissions from Discord:', err.message);
+    }
+}
+
+function savePermissionsStore(syncCloud = true) {
+    try {
+        localPermsSavedAt = Date.now();
         const payload = {
+            savedAt: localPermsSavedAt,
             customRoles,
             userRoleAssignments
         };
@@ -452,14 +592,13 @@ function savePermissionsStore() {
         }
 
         writeJsonAtomic(PERMS_FILE, payload);
+        if (syncCloud && client.isReady()) {
+            queueDiscordPermsBackup(payload);
+        }
     } catch (err) {
         console.error('Failed saving permissions store:', err.message);
         addLog('SYSTEM', `فشل حفظ ملف الصلاحيات: ${err.message}`, 'SYSTEM');
     }
-}
-
-if (!fs.existsSync(PERMS_FILE)) {
-    savePermissionsStore();
 }
 
 function makeRoleId(name) {
@@ -519,6 +658,48 @@ function hasPerm(access, permKey) {
     return Boolean(access.permissions && access.permissions[permKey]);
 }
 
+function canGrantPermissions(actorAccess, targetPermissions) {
+    if (actorAccess && actorAccess.isOwnerAdmin) return true;
+    for (const p of PERMISSION_KEYS) {
+        if (targetPermissions && targetPermissions[p.key] && !hasPerm(actorAccess, p.key)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+async function checkTargetHierarchy(actorId, targetUserId) {
+    if (!GUILD_ID) return { ok: false, status: 500, message: 'متغير GUILD_ID غير مضبوط.' };
+    if (actorId === targetUserId) {
+        return { ok: false, status: 400, message: 'لا يمكنك تعديل صلاحيتك الشخصية من هنا.' };
+    }
+
+    const guild = await client.guilds.fetch(GUILD_ID);
+    const actorMember = await guild.members.fetch(actorId).catch(() => null);
+    const targetMember = await guild.members.fetch(targetUserId).catch(() => null);
+
+    if (!actorMember) {
+        return { ok: false, status: 403, message: 'تعذر التحقق من رتبتك في السيرفر.' };
+    }
+    if (!targetMember) {
+        return { ok: false, status: 404, message: 'هذا الشخص غير موجود في السيرفر.' };
+    }
+
+    if (actorMember.id === guild.ownerId) {
+        return { ok: true, targetMember };
+    }
+
+    if (targetMember.id === guild.ownerId) {
+        return { ok: false, status: 403, message: 'لا يمكنك إعطاء أو سحب صلاحية مالك السيرفر.' };
+    }
+
+    if (targetMember.roles.highest.position >= actorMember.roles.highest.position) {
+        return { ok: false, status: 403, message: 'لا يمكنك تعديل صلاحية شخص رتبته أعلى منك أو مساوية لك.' };
+    }
+
+    return { ok: true, targetMember };
+}
+
 function requirePerm(permKey, jsonMode = false) {
     return async (req, res, next) => {
         const access = req.access || await getUserAccess(req.session && req.session.user && req.session.user.id);
@@ -530,10 +711,10 @@ function requirePerm(permKey, jsonMode = false) {
         return res.status(403).send(`
             <html lang="ar" dir="rtl">
             <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
-            <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
+            <body style="background:#060913;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
                 <h1 style="color:#f87171;">هذه الصلاحية غير متاحة لحسابك</h1>
                 <p style="color:#94a3b8;margin-top:10px;">حسابك لا يملك الإذن المطلوب للوصول إلى هذا القسم.</p>
-                <a href="/" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">العودة للرئيسية</a>
+                <a href="/" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#060913;text-decoration:none;border-radius:10px;font-weight:700;">العودة للرئيسية</a>
             </body>
             </html>
         `);
@@ -595,10 +776,10 @@ async function checkAuth(req, res, next) {
                 return res.status(403).send(`
                     <html lang="ar" dir="rtl">
                     <head><meta charset="UTF-8"><title>غير موجود</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
-                    <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
+                    <body style="background:#060913;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
                         <h1 style="color:#f87171;">غير مصرح لك بالدخول</h1>
                         <p style="color:#94a3b8;margin-top:10px;">حسابك لا يملك صلاحية مسجلة في اللوحة ولا يحمل رتبة (${escapeHtml(REQUIRED_ROLE_NAME)}).</p>
-                        <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">تسجيل بحساب آخر</a>
+                        <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#060913;text-decoration:none;border-radius:10px;font-weight:700;">تسجيل بحساب آخر</a>
                     </body>
                     </html>
                 `);
@@ -607,10 +788,10 @@ async function checkAuth(req, res, next) {
             return res.send(`
                 <html lang="ar" dir="rtl">
                 <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
-                <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
+                <body style="background:#060913;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
                     <h1 style="color:#f87171;">غير مصرح لك بالدخول</h1>
                     <p style="color:#94a3b8;margin-top:10px;">حسابك لم يُمنح صلاحية دخول عبر الآيدي ولم يحمل رتبة (${escapeHtml(REQUIRED_ROLE_NAME)}).</p>
-                    <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">تسجيل بحساب آخر</a>
+                    <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#060913;text-decoration:none;border-radius:10px;font-weight:700;">تسجيل بحساب آخر</a>
                 </body>
                 </html>
             `);
@@ -635,24 +816,95 @@ async function checkAuth(req, res, next) {
 
 function getLoginPage() {
     return `
+    <!DOCTYPE html>
     <html lang="ar" dir="rtl">
     <head>
-        <meta charset="UTF-8"><title>تسجيل الدخول | TOX Panel</title>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>تسجيل الدخول | TOX Panel</title>
         <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
         <style>
-            body { background: radial-gradient(circle at top, #101d36 0%, #070b14 70%); color: #f8fafc; font-family: 'Cairo', sans-serif; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
-            .login-card { background: rgba(13, 21, 38, 0.95); border: 1px solid rgba(56, 189, 248, 0.2); padding: 40px 34px; border-radius: 16px; text-align: center; width: 390px; max-width: 92%; box-shadow: 0 20px 45px rgba(0,0,0,0.6); }
-            h1 { color: #38bdf8; font-size: 25px; font-weight: 900; margin-bottom: 10px; letter-spacing: 0.3px; }
-            p { color: #94a3b8; font-size: 13px; line-height: 1.7; margin-bottom: 26px; }
-            .btn-discord { background: #5865F2; color: #fff; padding: 12px 20px; border-radius: 10px; text-decoration: none; font-weight: 700; display: block; transition: background 0.2s ease, transform 0.2s ease; }
-            .btn-discord:hover { background: #4752C4; transform: translateY(-1px); }
+            * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Cairo', sans-serif; }
+            body {
+                min-height: 100vh;
+                background:
+                    radial-gradient(circle at 20% 15%, rgba(56, 189, 248, 0.14), transparent 40%),
+                    radial-gradient(circle at 80% 85%, rgba(88, 101, 242, 0.16), transparent 45%),
+                    #060913;
+                color: #f8fafc;
+                display: flex;
+                justify-content: center;
+                align-items: center;
+                padding: 20px;
+            }
+            .login-card {
+                width: 100%;
+                max-width: 430px;
+                background: rgba(12, 18, 34, 0.88);
+                backdrop-filter: blur(16px);
+                border: 1px solid rgba(148, 163, 184, 0.16);
+                border-radius: 20px;
+                padding: 42px 32px;
+                text-align: center;
+                box-shadow: 0 25px 60px rgba(0, 0, 0, 0.65);
+            }
+            .brand-tag {
+                display: inline-block;
+                padding: 5px 14px;
+                border-radius: 999px;
+                background: rgba(56, 189, 248, 0.12);
+                border: 1px solid rgba(56, 189, 248, 0.28);
+                color: #38bdf8;
+                font-size: 12px;
+                font-weight: 700;
+                margin-bottom: 18px;
+            }
+            h1 {
+                color: #f8fafc;
+                font-size: 28px;
+                font-weight: 900;
+                margin-bottom: 10px;
+                letter-spacing: 0.4px;
+            }
+            p {
+                color: #94a3b8;
+                font-size: 14px;
+                line-height: 1.8;
+                margin-bottom: 28px;
+            }
+            .btn-discord {
+                display: block;
+                width: 100%;
+                background: linear-gradient(135deg, #5865F2 0%, #4752C4 100%);
+                color: #ffffff;
+                padding: 14px 20px;
+                border-radius: 12px;
+                text-decoration: none;
+                font-weight: 800;
+                font-size: 15px;
+                box-shadow: 0 10px 25px rgba(88, 101, 242, 0.35);
+                transition: transform 0.18s ease, box-shadow 0.18s ease;
+            }
+            .btn-discord:hover {
+                transform: translateY(-2px);
+                box-shadow: 0 14px 30px rgba(88, 101, 242, 0.48);
+            }
+            .login-foot {
+                margin-top: 22px;
+                padding-top: 16px;
+                border-top: 1px solid rgba(148, 163, 184, 0.12);
+                font-size: 12px;
+                color: #64748b;
+            }
         </style>
     </head>
     <body>
         <div class="login-card">
+            <span class="brand-tag">لوحة إدارة السيرفر</span>
             <h1>TOX Panel</h1>
-            <p>لوحة التحكم محمية بنظام تسجيل دخول. يرجى الدخول بحساب ديسكورد للتحقق من الصلاحية أو رتبة (${escapeHtml(REQUIRED_ROLE_NAME)}).</p>
+            <p>الدخول محمي عبر حساب ديسكورد. يرجى تسجيل الدخول للتحقق من صلاحيتك في اللوحة أو امتلاك رتبة (${escapeHtml(REQUIRED_ROLE_NAME)}).</p>
             <a href="/auth/discord" class="btn-discord">تسجيل الدخول بواسطة Discord</a>
+            <div class="login-foot">نظام إدارة وحماية سيرفرات الديسكورد</div>
         </div>
     </body>
     </html>`;
@@ -729,7 +981,8 @@ app.get('/logout', (req, res) => {
 
 function getLayout(title, activePage, content, user, access) {
     const botName = escapeHtml(client.user ? client.user.username : 'TOX Shield');
-    const status = client.isReady() ? 'متصل' : 'غير متصل';
+    const isReady = client.isReady();
+    const status = isReady ? 'متصل' : 'غير متصل';
     const userName = escapeHtml(user ? user.username : 'مشرف');
     const roleLabel = escapeHtml(access ? access.roleName : REQUIRED_ROLE_NAME);
     const safeTitle = escapeHtml(title);
@@ -756,80 +1009,360 @@ function getLayout(title, activePage, content, user, access) {
     <head>
         <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>${safeTitle} | ${botName}</title>
-        <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
+        <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
         <style>
             * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Cairo', sans-serif; }
-            body { background-color: #070b14; color: #f1f5f9; display: flex; height: 100vh; overflow: hidden; }
-            .sidebar { width: 260px; background: #0c1424; border-left: 1px solid #1b2840; display: flex; flex-direction: column; position: fixed; right: 0; top: 0; height: 100%; z-index: 1000; transition: right 0.25s ease; }
-            .sidebar-header { padding: 20px 22px; font-size: 18px; font-weight: 900; color: #38bdf8; border-bottom: 1px solid #1b2840; display: flex; justify-content: space-between; align-items: center; }
-            .close-menu { background: none; border: none; color: #f87171; font-size: 20px; font-weight: 700; cursor: pointer; display: none; }
-            .sidebar-menu { list-style: none; padding: 18px 12px; flex: 1; overflow-y: auto; }
-            .sidebar-menu li { margin-bottom: 7px; border-radius: 10px; font-weight: 600; font-size: 14px; color: #94a3b8; transition: background 0.2s ease, color 0.2s ease; }
-            .sidebar-menu li a { color: inherit; text-decoration: none; display: block; padding: 11px 15px; border-radius: 10px; }
-            .sidebar-menu li:hover, .sidebar-menu li.active { background: rgba(56, 189, 248, 0.12); color: #38bdf8; }
+            body {
+                background:
+                    radial-gradient(circle at 15% 0%, rgba(56, 189, 248, 0.08), transparent 35%),
+                    radial-gradient(circle at 85% 100%, rgba(99, 102, 241, 0.08), transparent 40%),
+                    #060913;
+                color: #f1f5f9;
+                display: flex;
+                height: 100vh;
+                overflow: hidden;
+            }
+            .sidebar-backdrop {
+                display: none;
+                position: fixed;
+                inset: 0;
+                background: rgba(2, 6, 23, 0.68);
+                backdrop-filter: blur(4px);
+                z-index: 990;
+            }
+            .sidebar-backdrop.show { display: block; }
+            .sidebar {
+                width: 268px;
+                background: rgba(10, 16, 30, 0.96);
+                border-left: 1px solid rgba(148, 163, 184, 0.12);
+                display: flex;
+                flex-direction: column;
+                position: fixed;
+                right: 0;
+                top: 0;
+                height: 100%;
+                z-index: 1000;
+                transition: right 0.25s ease;
+                box-shadow: -8px 0 30px rgba(0, 0, 0, 0.35);
+            }
+            .sidebar-header {
+                padding: 20px 22px;
+                font-size: 19px;
+                font-weight: 900;
+                color: #f8fafc;
+                border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                letter-spacing: 0.3px;
+            }
+            .sidebar-header span b { color: #38bdf8; }
+            .close-menu {
+                background: rgba(239, 68, 68, 0.12);
+                border: 1px solid rgba(239, 68, 68, 0.25);
+                color: #f87171;
+                width: 30px;
+                height: 30px;
+                border-radius: 8px;
+                font-size: 14px;
+                font-weight: 800;
+                cursor: pointer;
+                display: none;
+            }
+            .sidebar-menu { list-style: none; padding: 16px 12px; flex: 1; overflow-y: auto; }
+            .sidebar-menu li {
+                margin-bottom: 5px;
+                border-radius: 10px;
+                font-weight: 700;
+                font-size: 13.5px;
+                color: #94a3b8;
+                transition: all 0.2s ease;
+            }
+            .sidebar-menu li a {
+                color: inherit;
+                text-decoration: none;
+                display: block;
+                padding: 11px 14px;
+                border-radius: 10px;
+                border-right: 3px solid transparent;
+            }
+            .sidebar-menu li:hover {
+                background: rgba(56, 189, 248, 0.08);
+                color: #e2e8f0;
+            }
+            .sidebar-menu li.active {
+                background: linear-gradient(90deg, rgba(56, 189, 248, 0.05) 0%, rgba(56, 189, 248, 0.16) 100%);
+                color: #38bdf8;
+            }
+            .sidebar-menu li.active a {
+                border-right-color: #38bdf8;
+            }
 
-            .sidebar-info { padding: 16px 18px; border-top: 1px solid #1b2840; background: #080d18; font-size: 12px; color: #94a3b8; }
-            .sidebar-info p { margin-bottom: 6px; display: flex; justify-content: space-between; }
+            .sidebar-info {
+                padding: 15px 18px;
+                border-top: 1px solid rgba(148, 163, 184, 0.12);
+                background: rgba(6, 10, 20, 0.9);
+                font-size: 12px;
+                color: #94a3b8;
+            }
+            .sidebar-info p { margin-bottom: 7px; display: flex; justify-content: space-between; align-items: center; }
             .sidebar-info p:last-child { margin-bottom: 0; }
             .sidebar-info span { color: #e2e8f0; font-weight: 700; }
 
-            .main-content { flex: 1; margin-right: 260px; display: flex; flex-direction: column; height: 100vh; overflow-y: auto; width: calc(100% - 260px); }
-            .topbar { background: rgba(12, 20, 36, 0.92); backdrop-filter: blur(8px); padding: 14px 26px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1b2840; position: sticky; top: 0; z-index: 900; }
-            .menu-toggle { background: #132038; border: 1px solid #223557; color: #e2e8f0; padding: 4px 11px; border-radius: 8px; font-size: 16px; font-weight: 700; cursor: pointer; display: none; }
-            .container { padding: 24px; max-width: 1180px; margin: 0 auto; width: 100%; }
+            .main-content {
+                flex: 1;
+                margin-right: 268px;
+                display: flex;
+                flex-direction: column;
+                height: 100vh;
+                overflow-y: auto;
+                width: calc(100% - 268px);
+            }
+            .topbar {
+                background: rgba(10, 16, 30, 0.85);
+                backdrop-filter: blur(12px);
+                padding: 14px 26px;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+                position: sticky;
+                top: 0;
+                z-index: 900;
+            }
+            .menu-toggle {
+                background: rgba(30, 41, 59, 0.8);
+                border: 1px solid rgba(148, 163, 184, 0.2);
+                color: #e2e8f0;
+                padding: 5px 12px;
+                border-radius: 9px;
+                font-size: 16px;
+                font-weight: 800;
+                cursor: pointer;
+                display: none;
+            }
+            .status-pill {
+                font-size: 12px;
+                font-weight: 800;
+                padding: 5px 14px;
+                border-radius: 999px;
+                display: inline-flex;
+                align-items: center;
+                gap: 7px;
+                background: ${isReady ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)'};
+                border: 1px solid ${isReady ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'};
+                color: ${isReady ? '#34d399' : '#f87171'};
+            }
+            .status-dot {
+                width: 8px;
+                height: 8px;
+                border-radius: 50%;
+                background: ${isReady ? '#34d399' : '#f87171'};
+            }
+            .container { padding: 26px; max-width: 1200px; margin: 0 auto; width: 100%; }
 
-            .box { background: #0c1424; border: 1px solid #1b2840; padding: 20px; border-radius: 14px; margin-bottom: 18px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); }
-            .box h2 { font-size: 15px; font-weight: 800; margin-bottom: 14px; color: #38bdf8; border-bottom: 1px solid #1b2840; padding-bottom: 9px; }
+            .box {
+                background: rgba(12, 18, 34, 0.9);
+                border: 1px solid rgba(148, 163, 184, 0.13);
+                padding: 22px;
+                border-radius: 16px;
+                margin-bottom: 18px;
+                box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+            }
+            .box h2 {
+                font-size: 15.5px;
+                font-weight: 800;
+                margin-bottom: 15px;
+                color: #f8fafc;
+                border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+                padding-bottom: 10px;
+                display: flex;
+                align-items: center;
+                gap: 8px;
+            }
+            .box h2::before {
+                content: '';
+                width: 4px;
+                height: 16px;
+                border-radius: 4px;
+                background: #38bdf8;
+                display: inline-block;
+            }
             .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 22px; }
-            .stat-card { background: #080d18; border: 1px solid #1b2840; padding: 18px; border-radius: 12px; text-align: center; }
-            .stat-card .label { color: #94a3b8; font-size: 12px; font-weight: 600; margin-bottom: 6px; }
-            .stat-card .value { color: #38bdf8; font-size: 24px; font-weight: 900; }
-            input, select, textarea { width: 100%; padding: 10px 14px; margin-bottom: 10px; background: #080d18; border: 1px solid #1e2d48; color: #f8fafc; border-radius: 9px; font-size: 13px; outline: none; transition: border-color 0.2s ease; }
-            input:focus, select:focus, textarea:focus { border-color: #38bdf8; }
-            textarea { resize: vertical; height: 82px; }
+            .stat-card {
+                background: rgba(7, 11, 22, 0.85);
+                border: 1px solid rgba(148, 163, 184, 0.12);
+                padding: 20px 16px;
+                border-radius: 14px;
+                text-align: center;
+            }
+            .stat-card .label { color: #94a3b8; font-size: 12px; font-weight: 700; margin-bottom: 6px; }
+            .stat-card .value { color: #38bdf8; font-size: 26px; font-weight: 900; }
+
+            input, select, textarea {
+                width: 100%;
+                padding: 11px 14px;
+                margin-bottom: 11px;
+                background: rgba(7, 11, 22, 0.92);
+                border: 1px solid rgba(148, 163, 184, 0.18);
+                color: #f8fafc;
+                border-radius: 10px;
+                font-size: 13px;
+                outline: none;
+                transition: border-color 0.2s ease, box-shadow 0.2s ease;
+            }
+            input:focus, select:focus, textarea:focus {
+                border-color: #38bdf8;
+                box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12);
+            }
+            textarea { resize: vertical; height: 86px; }
             .btn-group { display: flex; gap: 8px; flex-wrap: wrap; }
-            button.action-btn { flex: 1; padding: 10px 12px; border: none; border-radius: 9px; font-weight: 700; cursor: pointer; color: #fff; font-size: 13px; transition: opacity 0.2s ease, transform 0.15s ease; min-width: 90px; }
-            button.action-btn:hover { opacity: 0.92; transform: translateY(-1px); }
-            .btn-ban { background: #dc2626; } .btn-kick { background: #d97706; } .btn-timeout { background: #7c3aed; }
-            .btn-green { background: #059669; } .btn-blue { background: #0284c7; } .btn-gray { background: #334155; }
-            .log-list { list-style: none; overflow-y: auto; max-height: 250px; background: #080d18; padding: 10px 12px; border-radius: 10px; border: 1px solid #1b2840; }
-            .log-list li { padding: 8px 6px; border-bottom: 1px solid #152036; font-size: 12px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+            button.action-btn {
+                flex: 1;
+                padding: 11px 14px;
+                border: none;
+                border-radius: 10px;
+                font-weight: 800;
+                cursor: pointer;
+                color: #fff;
+                font-size: 13px;
+                transition: filter 0.2s ease, transform 0.15s ease;
+                min-width: 90px;
+            }
+            button.action-btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
+            .btn-ban { background: linear-gradient(135deg, #ef4444, #dc2626); }
+            .btn-kick { background: linear-gradient(135deg, #f59e0b, #d97706); }
+            .btn-timeout { background: linear-gradient(135deg, #8b5cf6, #7c3aed); }
+            .btn-green { background: linear-gradient(135deg, #10b981, #059669); }
+            .btn-blue { background: linear-gradient(135deg, #0ea5e9, #0284c7); }
+            .btn-gray { background: linear-gradient(135deg, #475569, #334155); }
+
+            .log-list {
+                list-style: none;
+                overflow-y: auto;
+                max-height: 260px;
+                background: rgba(7, 11, 22, 0.9);
+                padding: 10px 12px;
+                border-radius: 12px;
+                border: 1px solid rgba(148, 163, 184, 0.12);
+            }
+            .log-list li {
+                padding: 9px 8px;
+                border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+                font-size: 12px;
+                color: #cbd5e1;
+                display: flex;
+                justify-content: space-between;
+                align-items: center;
+                gap: 10px;
+            }
             .log-list li:last-child { border-bottom: none; }
-            .log-list .time { color: #94a3b8; font-size: 11px; background: #132038; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
-            .member-card { background: #080d18; border: 1px solid #1e2d48; padding: 12px 14px; border-radius: 10px; margin-top: 10px; font-size: 12px; line-height: 1.8; color: #cbd5e1; display: none; }
-            .perm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-bottom: 14px; }
-            .perm-item { display: flex; align-items: center; gap: 8px; background: #080d18; border: 1px solid #1b2840; padding: 9px 12px; border-radius: 9px; font-size: 12px; color: #e2e8f0; cursor: pointer; }
-            .perm-item input[type="checkbox"] { width: auto; margin: 0; cursor: pointer; }
-            .data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-            .data-table th, .data-table td { padding: 10px 12px; border-bottom: 1px solid #1b2840; text-align: right; color: #cbd5e1; }
-            .data-table th { color: #38bdf8; font-weight: 800; background: #080d18; }
-            .alert-card { background: #080d18; border: 1px solid #1e2d48; border-right: 4px solid #dc2626; padding: 14px 16px; border-radius: 10px; margin-bottom: 12px; }
-            .req-card { background: #080d18; border: 1px solid #1e2d48; padding: 14px 16px; border-radius: 10px; margin-bottom: 12px; }
-            .profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; }
-            .profile-card { background: #080d18; border: 1px solid #1e2d48; padding: 18px; border-radius: 12px; }
-            .profile-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid #152036; }
+            .log-list .time {
+                color: #94a3b8;
+                font-size: 11px;
+                background: rgba(30, 41, 59, 0.8);
+                padding: 3px 8px;
+                border-radius: 6px;
+                white-space: nowrap;
+            }
+            .member-card {
+                background: rgba(7, 11, 22, 0.9);
+                border: 1px solid rgba(148, 163, 184, 0.16);
+                padding: 13px 15px;
+                border-radius: 11px;
+                margin-top: 10px;
+                font-size: 12.5px;
+                line-height: 1.85;
+                color: #cbd5e1;
+                display: none;
+            }
+            .perm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 9px; margin-bottom: 15px; }
+            .perm-item {
+                display: flex;
+                align-items: center;
+                gap: 9px;
+                background: rgba(7, 11, 22, 0.88);
+                border: 1px solid rgba(148, 163, 184, 0.14);
+                padding: 10px 12px;
+                border-radius: 10px;
+                font-size: 12.5px;
+                color: #e2e8f0;
+                cursor: pointer;
+                transition: border-color 0.2s ease;
+            }
+            .perm-item:hover { border-color: rgba(56, 189, 248, 0.45); }
+            .perm-item input[type="checkbox"] { width: auto; margin: 0; cursor: pointer; accent-color: #38bdf8; }
+            .perm-tags-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+            .perm-tag {
+                display: inline-block;
+                padding: 3px 9px;
+                border-radius: 7px;
+                font-size: 11px;
+                font-weight: 700;
+                background: rgba(56, 189, 248, 0.1);
+                border: 1px solid rgba(56, 189, 248, 0.22);
+                color: #7dd3fc;
+                white-space: nowrap;
+            }
+            .table-wrap { overflow-x: auto; border-radius: 12px; border: 1px solid rgba(148, 163, 184, 0.12); }
+            .data-table { width: 100%; min-width: 620px; border-collapse: collapse; font-size: 12.5px; }
+            .data-table th, .data-table td {
+                padding: 12px 14px;
+                border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+                text-align: right;
+                color: #cbd5e1;
+                vertical-align: middle;
+            }
+            .data-table th { color: #38bdf8; font-weight: 800; background: rgba(7, 11, 22, 0.95); white-space: nowrap; }
+            .data-table tr:last-child td { border-bottom: none; }
+            .alert-card {
+                background: rgba(7, 11, 22, 0.9);
+                border: 1px solid rgba(148, 163, 184, 0.14);
+                border-right: 4px solid #ef4444;
+                padding: 15px 17px;
+                border-radius: 12px;
+                margin-bottom: 12px;
+            }
+            .req-card {
+                background: rgba(7, 11, 22, 0.9);
+                border: 1px solid rgba(148, 163, 184, 0.14);
+                padding: 15px 17px;
+                border-radius: 12px;
+                margin-bottom: 12px;
+            }
+            .profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+            .profile-card {
+                background: rgba(7, 11, 22, 0.9);
+                border: 1px solid rgba(148, 163, 184, 0.14);
+                padding: 18px;
+                border-radius: 14px;
+            }
+            .profile-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid rgba(148, 163, 184, 0.1); }
             .profile-avatar { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; background: #132038; border: 1px solid #223557; display: flex; align-items: center; justify-content: center; font-weight: 800; color: #38bdf8; }
             .mini-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
-            .mini-stat { background: #0c1424; border: 1px solid #1b2840; padding: 8px; border-radius: 8px; text-align: center; }
+            .mini-stat { background: rgba(12, 18, 34, 0.95); border: 1px solid rgba(148, 163, 184, 0.12); padding: 9px; border-radius: 10px; text-align: center; }
             .mini-stat .num { color: #38bdf8; font-weight: 900; font-size: 15px; }
             .mini-stat .txt { color: #94a3b8; font-size: 11px; }
-            .badge-status { display: inline-block; padding: 2px 9px; border-radius: 6px; font-size: 11px; font-weight: 700; background: #132038; color: #38bdf8; }
+            .badge-status { display: inline-block; padding: 3px 10px; border-radius: 7px; font-size: 11px; font-weight: 700; background: #132038; color: #38bdf8; }
 
             @media(max-width: 900px) {
-                .sidebar { right: -260px; }
+                .sidebar { right: -268px; }
                 .sidebar.open { right: 0; }
                 .main-content { margin-right: 0; width: 100%; }
                 .menu-toggle { display: inline-block; }
-                .close-menu { display: inline-block; }
+                .close-menu { display: inline-flex; align-items: center; justify-content: center; }
                 .stats-grid { grid-template-columns: 1fr; }
-                .container { padding: 16px; }
+                .container { padding: 14px; }
+                .topbar { padding: 12px 16px; }
+                .box { padding: 16px; border-radius: 14px; }
             }
         </style>
     </head>
     <body>
+        <div class="sidebar-backdrop" id="sidebarBackdrop" onclick="toggleSidebar()"></div>
         <div class="sidebar" id="sidebar">
             <div class="sidebar-header">
-                <span>TOX Panel</span>
+                <span><b>TOX</b> Panel</span>
                 <button class="close-menu" onclick="toggleSidebar()">X</button>
             </div>
             <ul class="sidebar-menu">
@@ -842,7 +1375,7 @@ function getLayout(title, activePage, content, user, access) {
                 ${canProfiles ? `<li class="${activePage === 'profiles' ? 'active' : ''}"><a href="/profiles">الهوية الإدارية</a></li>` : ''}
                 ${canLogs ? `<li class="${activePage === 'logs' ? 'active' : ''}"><a href="/logs">السجلات المباشرة</a></li>` : ''}
                 ${canPermissions ? `<li class="${activePage === 'permissions' ? 'active' : ''}"><a href="/permissions">إعطاء صلاحيات</a></li>` : ''}
-                <li style="margin-top: 24px; background: rgba(239, 68, 68, 0.1); text-align: center;"><a href="/logout" style="color: #f87171;">تسجيل الخروج</a></li>
+                <li style="margin-top: 22px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.18); text-align: center;"><a href="/logout" style="color: #f87171;">تسجيل الخروج</a></li>
             </ul>
             <div class="sidebar-info">
                 <p>البوت: <span>${botName}</span></p>
@@ -853,14 +1386,15 @@ function getLayout(title, activePage, content, user, access) {
         <main class="main-content">
             <header class="topbar">
                 <button class="menu-toggle" onclick="toggleSidebar()">=</button>
-                <div style="font-weight: 800; color: #e2e8f0; font-size: 14px;">إدارة سيرفر ديسكورد</div>
-                <div style="font-size: 12px; font-weight: 700; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.25); padding: 5px 13px; border-radius: 16px; color: #38bdf8;">${status}</div>
+                <div style="font-weight: 800; color: #f8fafc; font-size: 14px;">${safeTitle}</div>
+                <div class="status-pill"><span class="status-dot"></span>${status}</div>
             </header>
             <div class="container">${content}</div>
         </main>
         <script>
             function toggleSidebar() {
                 document.getElementById('sidebar').classList.toggle('open');
+                document.getElementById('sidebarBackdrop').classList.toggle('show');
             }
         </script>
     </body>
@@ -888,9 +1422,10 @@ app.get('/', checkAuth, async (req, res) => {
     } catch (e) {}
 
     const content = `
-        <div class="box" style="text-align: center; padding: 38px 22px; background: linear-gradient(160deg, #0d172a 0%, #09101d 100%); border: 1px solid #1e2f4d; margin-top: 8px;">
-            <h2 style="color: #38bdf8; font-size: 22px; border: none; margin-bottom: 10px; padding-bottom: 0;">أهلا بك في لوحة تحكم الإدارة</h2>
-            <p style="color: #94a3b8; font-size: 14px; margin-bottom: 24px; line-height: 1.7;">تم تطوير الموقع من قبل المطور <strong>محمد الشمري</strong></p>
+        <div class="box" style="text-align: center; padding: 40px 24px; background: linear-gradient(155deg, rgba(14, 23, 44, 0.96) 0%, rgba(8, 13, 26, 0.96) 100%); margin-top: 6px;">
+            <div style="display:inline-block;padding:4px 14px;border-radius:999px;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.25);color:#38bdf8;font-size:12px;font-weight:700;margin-bottom:14px;">لوحة التحكم المركزية</div>
+            <div style="color: #f8fafc; font-size: 24px; font-weight: 900; margin-bottom: 8px;">أهلا بك في لوحة تحكم الإدارة</div>
+            <p style="color: #94a3b8; font-size: 14px; margin-bottom: 26px; line-height: 1.7;">تم تطوير الموقع من قبل المطور <strong style="color:#e2e8f0;">محمد الشمري</strong></p>
             <div class="stats-grid">
                 <div class="stat-card">
                     <div class="label">إجمالي الأعضاء</div>
@@ -905,7 +1440,7 @@ app.get('/', checkAuth, async (req, res) => {
                     <div class="value">${staffCount}</div>
                 </div>
             </div>
-            <a href="https://discord.gg/BfwgJXUsQR" target="_blank" style="display: inline-block; background: #5865F2; color: #fff; padding: 11px 24px; border-radius: 10px; text-decoration: none; font-weight: 700; font-size: 13px;">ديسكورد للاستفسارات والتبليغ</a>
+            <a href="https://discord.gg/BfwgJXUsQR" target="_blank" style="display: inline-block; background: linear-gradient(135deg, #5865F2, #4752C4); color: #fff; padding: 12px 26px; border-radius: 11px; text-decoration: none; font-weight: 800; font-size: 13.5px; box-shadow: 0 10px 24px rgba(88, 101, 242, 0.3);">ديسكورد للاستفسارات والتبليغ</a>
         </div>
     `;
     res.send(getLayout('الرئيسية', 'home', content, req.session.user, req.access));
@@ -1320,7 +1855,7 @@ app.get('/requests', checkAuth, requirePerm('requests_use', false), (req, res) =
     const content = `
         <div class="box" style="max-width: 680px; margin: 12px auto;">
             <h2>إنشاء طلب داخلي</h2>
-            <p style="color:#94a3b8;font-size:12px;margin-bottom:14px;line-height:1.7;">اختر نوع الطلب واكتب التفاصيل كاملة، وسيتم رفعه مباشرة إلى سجل الطلبات لدى الإدارة.</p>
+            <p style="color:#94a3b8;font-size:12.5px;margin-bottom:14px;line-height:1.7;">اختر نوع الطلب واكتب التفاصيل كاملة، وسيتم رفعه مباشرة إلى سجل الطلبات لدى الإدارة.</p>
             <select id="reqType">${typeOptions}</select>
             <textarea id="reqDetails" placeholder="اكتب تفاصيل الطلب والسبب هنا..." style="height: 120px;"></textarea>
             <button class="action-btn btn-blue" onclick="submitInternalRequest()" style="width:100%;">إرسال الطلب</button>
@@ -1357,10 +1892,10 @@ app.get('/requests-log', checkAuth, (req, res) => {
         return res.status(403).send(`
             <html lang="ar" dir="rtl">
             <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
-            <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
+            <body style="background:#060913;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
                 <h1 style="color:#f87171;">خاص برتبة Management فقط</h1>
                 <p style="color:#94a3b8;margin-top:10px;">سجل الطلبات الداخلية متاح لحاملي رتبة (${escapeHtml(REQUIRED_ROLE_NAME)}) فقط.</p>
-                <a href="/" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">العودة للرئيسية</a>
+                <a href="/" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#060913;text-decoration:none;border-radius:10px;font-weight:700;">العودة للرئيسية</a>
             </body>
             </html>
         `);
@@ -1376,7 +1911,7 @@ app.get('/requests-log', checkAuth, (req, res) => {
             const statusColor = r.status === 'مقبول' ? '#34d399' : (r.status === 'مرفوض' ? '#f87171' : '#38bdf8');
             const reviewControls = r.status === 'بانتظار الرد'
                 ? `
-                    <div style="margin-top:10px;padding-top:10px;border-top:1px solid #152036;">
+                    <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(148,163,184,0.12);">
                         <input type="text" id="note-${escapeHtml(r.id)}" placeholder="ملاحظة المسؤول (اختياري)..." style="margin-bottom:8px;">
                         <div class="btn-group">
                             <button class="action-btn btn-green" onclick="reviewRequest('${escapeHtml(r.id)}', 'مقبول')">موافقة</button>
@@ -1614,34 +2149,41 @@ app.get('/permissions', checkAuth, (req, res) => {
         return res.status(403).send(`
             <html lang="ar" dir="rtl">
             <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
-            <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
+            <body style="background:#060913;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
                 <h1 style="color:#f87171;">هذه الصلاحية غير متاحة لحسابك</h1>
                 <p style="color:#94a3b8;margin-top:10px;">حسابك لا يملك الإذن المطلوب للوصول إلى هذا القسم.</p>
-                <a href="/" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">العودة للرئيسية</a>
+                <a href="/" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#060913;text-decoration:none;border-radius:10px;font-weight:700;">العودة للرئيسية</a>
             </body>
             </html>
         `);
     }
 
-    const permCheckboxes = PERMISSION_KEYS.map(p =>
-        `<label class="perm-item"><input type="checkbox" class="perm-cb" value="${escapeHtml(p.key)}"><span>${escapeHtml(p.label)}</span></label>`
-    ).join('');
+    const permCheckboxes = PERMISSION_KEYS
+        .filter(p => hasPerm(req.access, p.key))
+        .map(p =>
+            `<label class="perm-item"><input type="checkbox" class="perm-cb" value="${escapeHtml(p.key)}"><span>${escapeHtml(p.label)}</span></label>`
+        ).join('');
 
-    const roleOptions = Object.entries(customRoles).map(([id, r]) =>
-        `<option value="${escapeHtml(id)}">${escapeHtml(r.name)} (${escapeHtml(id)})</option>`
-    ).join('');
+    const roleOptions = Object.entries(customRoles)
+        .filter(([, r]) => canGrantPermissions(req.access, r.permissions))
+        .map(([id, r]) =>
+            `<option value="${escapeHtml(id)}">${escapeHtml(r.name)} (${escapeHtml(id)})</option>`
+        ).join('');
 
     const rolesTableRows = Object.entries(customRoles).map(([id, r]) => {
         const enabledNames = PERMISSION_KEYS.filter(p => r.permissions[p.key]).map(p => p.label);
+        const tagsHtml = enabledNames.length
+            ? `<div class="perm-tags-wrap">${enabledNames.map(n => `<span class="perm-tag">${escapeHtml(n)}</span>`).join('')}</div>`
+            : '<span style="color:#64748b;">بدون خواص</span>';
         return `
             <tr>
-                <td><strong>${escapeHtml(r.name)}</strong></td>
-                <td>${escapeHtml(id)}</td>
-                <td>${enabledNames.length ? enabledNames.map(escapeHtml).join(' ، ') : 'بدون خواص'}</td>
-                <td>
+                <td style="white-space:nowrap;"><strong>${escapeHtml(r.name)}</strong></td>
+                <td style="white-space:nowrap;color:#94a3b8;">${escapeHtml(id)}</td>
+                <td>${tagsHtml}</td>
+                <td style="white-space:nowrap;">
                     <div class="btn-group">
-                        <button class="action-btn btn-blue" style="padding:5px 10px;min-width:65px;font-size:11px;" onclick="editCustomRole('${escapeHtml(id)}')">تعديل</button>
-                        <button class="action-btn btn-ban" style="padding:5px 10px;min-width:65px;font-size:11px;" onclick="deleteCustomRole('${escapeHtml(id)}')">حذف</button>
+                        <button class="action-btn btn-blue" style="padding:6px 12px;min-width:65px;font-size:11.5px;" onclick="editCustomRole('${escapeHtml(id)}')">تعديل</button>
+                        <button class="action-btn btn-ban" style="padding:6px 12px;min-width:65px;font-size:11.5px;" onclick="deleteCustomRole('${escapeHtml(id)}')">حذف</button>
                     </div>
                 </td>
             </tr>
@@ -1654,7 +2196,7 @@ app.get('/permissions', checkAuth, (req, res) => {
             <tr>
                 <td>${escapeHtml(uid)}</td>
                 <td>${escapeHtml(rName)}</td>
-                <td><button class="action-btn btn-ban" style="padding:5px 10px;min-width:65px;font-size:11px;" onclick="revokeUserPerm('${escapeHtml(uid)}')">سحب</button></td>
+                <td><button class="action-btn btn-ban" style="padding:6px 12px;min-width:65px;font-size:11.5px;" onclick="revokeUserPerm('${escapeHtml(uid)}')">سحب</button></td>
             </tr>
         `;
     }).join('');
@@ -1676,7 +2218,7 @@ app.get('/permissions', checkAuth, (req, res) => {
 
             <div class="box" style="margin-bottom: 0;">
                 <h2>منح صلاحية لشخص عبر آيدي الحساب</h2>
-                <p style="color:#94a3b8;font-size:12px;margin-bottom:10px;">رتبة ${escapeHtml(REQUIRED_ROLE_NAME)} مخصصة للمسؤول الأساسي، وهنا تمنح صلاحية بالآيدي لأي شخص ليدخل اللوحة حسب الخواص المحددة.</p>
+                <p style="color:#94a3b8;font-size:12.5px;margin-bottom:12px;line-height:1.7;">رتبة ${escapeHtml(REQUIRED_ROLE_NAME)} مخصصة للمسؤول الأساسي. يمكنك منح أو سحب الصلاحية فقط لمن هم أدنى منك في ترتيب الرتب بالسيرفر.</p>
                 <input type="text" id="targetAdminId" placeholder="الصق آيدي الشخص هنا...">
                 <select id="assignRoleSelect">
                     ${roleOptions || '<option value="">لا توجد صلاحيات محفوظة</option>'}
@@ -1690,7 +2232,7 @@ app.get('/permissions', checkAuth, (req, res) => {
 
         <div class="box" style="margin-bottom: 18px;">
             <h2>الصلاحيات المنشأة والبرمشن الخاص بكل واحدة</h2>
-            <div style="overflow-x:auto;">
+            <div class="table-wrap">
                 <table class="data-table">
                     <thead>
                         <tr>
@@ -1709,7 +2251,7 @@ app.get('/permissions', checkAuth, (req, res) => {
 
         <div class="box" style="margin-bottom: 0;">
             <h2>الأشخاص الممنوحون صلاحية بالآيدي</h2>
-            <div style="overflow-x:auto;">
+            <div class="table-wrap">
                 <table class="data-table">
                     <thead>
                         <tr>
@@ -1973,10 +2515,15 @@ app.post('/api/permissions/role/create', checkAuth, rateLimit(20, 60000), (req, 
         return res.status(400).json({ message: 'اسم الصلاحية مطلوب.' });
     }
 
+    const cleanPerms = sanitizePermissions(permissions);
+    if (!canGrantPermissions(req.access, cleanPerms)) {
+        return res.status(403).json({ message: 'لا يمكنك إنشاء صلاحية تحتوي على برمشنات لا تملكها.' });
+    }
+
     const roleId = makeRoleId(name);
     customRoles[roleId] = {
         name: String(name).trim().slice(0, 40),
-        permissions: sanitizePermissions(permissions)
+        permissions: cleanPerms
     };
     savePermissionsStore();
 
@@ -1997,9 +2544,14 @@ app.post('/api/permissions/role/update', checkAuth, rateLimit(20, 60000), (req, 
         return res.status(400).json({ message: 'اسم الصلاحية مطلوب.' });
     }
 
+    const cleanPerms = sanitizePermissions(permissions);
+    if (!canGrantPermissions(req.access, customRoles[roleId].permissions) || !canGrantPermissions(req.access, cleanPerms)) {
+        return res.status(403).json({ message: 'لا يمكنك تعديل صلاحية تحتوي على برمشنات أعلى من صلاحيتك.' });
+    }
+
     customRoles[roleId] = {
         name: String(name).trim().slice(0, 40),
-        permissions: sanitizePermissions(permissions)
+        permissions: cleanPerms
     };
     savePermissionsStore();
 
@@ -2016,6 +2568,9 @@ app.post('/api/permissions/role/delete', checkAuth, rateLimit(20, 60000), (req, 
     if (!roleId || !customRoles[roleId]) {
         return res.status(404).json({ message: 'الصلاحية غير موجودة.' });
     }
+    if (!canGrantPermissions(req.access, customRoles[roleId].permissions)) {
+        return res.status(403).json({ message: 'لا يمكنك حذف صلاحية تحتوي على برمشنات أعلى من صلاحيتك.' });
+    }
 
     const deletedName = customRoles[roleId].name;
     delete customRoles[roleId];
@@ -2031,7 +2586,7 @@ app.post('/api/permissions/role/delete', checkAuth, rateLimit(20, 60000), (req, 
     res.json({ message: 'تم حذف الصلاحية بنجاح.' });
 });
 
-app.post('/api/permissions/user/assign', checkAuth, rateLimit(25, 60000), (req, res) => {
+app.post('/api/permissions/user/assign', checkAuth, rateLimit(25, 60000), async (req, res) => {
     if (!hasPerm(req.access, 'permissions_manage')) {
         return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء.' });
     }
@@ -2039,6 +2594,19 @@ app.post('/api/permissions/user/assign', checkAuth, rateLimit(25, 60000), (req, 
     const cleanId = String(userId || '').trim();
     if (!cleanId || !customRoles[roleId]) {
         return res.status(400).json({ message: 'تحقق من آيدي الشخص واختيار الصلاحية.' });
+    }
+
+    if (!canGrantPermissions(req.access, customRoles[roleId].permissions)) {
+        return res.status(403).json({ message: 'لا يمكنك منح صلاحية تحتوي على برمشنات أعلى من صلاحيتك.' });
+    }
+
+    try {
+        const hierarchy = await checkTargetHierarchy(req.session.user.id, cleanId);
+        if (!hierarchy.ok) {
+            return res.status(hierarchy.status).json({ message: hierarchy.message });
+        }
+    } catch (err) {
+        return res.status(500).json({ message: 'تعذر التحقق من ترتيب الرتب في السيرفر.' });
     }
 
     userRoleAssignments[cleanId] = roleId;
@@ -2049,7 +2617,7 @@ app.post('/api/permissions/user/assign', checkAuth, rateLimit(25, 60000), (req, 
     res.json({ message: `تم منح صلاحية ${customRoles[roleId].name} للآيدي ${cleanId}.` });
 });
 
-app.post('/api/permissions/user/revoke', checkAuth, rateLimit(25, 60000), (req, res) => {
+app.post('/api/permissions/user/revoke', checkAuth, rateLimit(25, 60000), async (req, res) => {
     if (!hasPerm(req.access, 'permissions_manage')) {
         return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء.' });
     }
@@ -2057,6 +2625,15 @@ app.post('/api/permissions/user/revoke', checkAuth, rateLimit(25, 60000), (req, 
     const cleanId = String(userId || '').trim();
     if (!cleanId || !userRoleAssignments[cleanId]) {
         return res.status(404).json({ message: 'هذا الآيدي لا يملك صلاحية مخصصة مسجلة.' });
+    }
+
+    try {
+        const hierarchy = await checkTargetHierarchy(req.session.user.id, cleanId);
+        if (!hierarchy.ok && hierarchy.status !== 404) {
+            return res.status(hierarchy.status).json({ message: hierarchy.message });
+        }
+    } catch (err) {
+        return res.status(500).json({ message: 'تعذر التحقق من ترتيب الرتب في السيرفر.' });
     }
 
     delete userRoleAssignments[cleanId];
@@ -2520,6 +3097,9 @@ client.on('guildMemberAdd', m => {
     if (m.user.bot) addLog('BOT', `انضم بوت: ${m.user.tag}`, 'BOTS');
 });
 
-client.once('clientReady', () => console.log(`[BOT] ${client.user.tag} متصل وجاهز`));
+client.once('clientReady', async () => {
+    console.log(`[BOT] ${client.user.tag} متصل وجاهز`);
+    await syncPermissionsFromDiscord();
+});
 app.listen(PORT, () => console.log(`[WEB] شغال على بورت ${PORT}`));
 client.login(process.env.TOKEN);
