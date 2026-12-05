@@ -931,7 +931,7 @@ function getLoginPage() {
     <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>تسجيل الدخول | TOX Panel</title>
+        <title>تسجيل الدخول | TOX </title>
         <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
         <style>
             * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Cairo', sans-serif; }
@@ -1011,7 +1011,7 @@ function getLoginPage() {
     <body>
         <div class="login-card">
             <span class="brand-tag">لوحة إدارة السيرفر</span>
-            <h1>TOX Panel</h1>
+            <h1>TOX </h1>
             <p>الدخول خاص بالإدارة فقط. سجل دخولك بحساب ديسكورد للتحقق من صلاحيتك أو امتلاك رتبة (${escapeHtml(REQUIRED_ROLE_NAME)}).</p>
             <a href="/auth/discord" class="btn-discord">تسجيل الدخول بواسطة Discord</a>
             <div class="login-foot">نظام إدارة وحماية سيرفرات الديسكورد</div>
@@ -3043,7 +3043,7 @@ app.post('/api/alerts/test', checkAuth, requirePerm('alerts_view', true), async 
         executorName: actor,
         executorId: req.session.user ? req.session.user.id : '',
         eventName: 'اختبار نظام الإنذارات',
-        targetLabel: 'TOX Panel',
+        targetLabel: 'TOX',
         sendDiscord: true
     });
     res.json({ message: 'تم إرسال الإنذار التجريبي بنجاح.' });
@@ -3319,7 +3319,7 @@ app.post('/api/permissions/user/revoke', checkAuth, rateLimit(25, 60000), async 
 app.get('/api/logs/export', checkAuth, requirePerm('logs_view', true), (req, res) => {
     const lines = liveLogs.map(l => `[${l.time}] [${l.category}] [${l.type}] ${l.message}`);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Content-Disposition', 'attachment; filename="tox-panel-logs.txt"');
+    res.setHeader('Content-Disposition', 'attachment; filename="tox--logs.txt"');
     res.send(lines.length ? lines.join('\n') : 'ما فيه سجلات مسجلة.');
 });
 
