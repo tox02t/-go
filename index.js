@@ -1,14 +1,16 @@
 const { Client, GatewayIntentBits, Partials, ChannelType } = require('discord.js');
 const express = require('express');
 const session = require('express-session');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
 const app = express();
 const PORT = process.env.PORT || 10000;
 
-const DATA_FILE = path.join(__dirname, 'permissions-data.json');
-const BACKUP_FILE = path.join(__dirname, 'permissions-data.bak.json');
+const PERMS_FILE = path.join(__dirname, 'permissions-data.json');
+const PERMS_BACKUP_FILE = path.join(__dirname, 'permissions-data.bak.json');
+const LOGS_FILE = path.join(__dirname, 'logs-data.json');
 
 const client = new Client({
     intents: [
@@ -22,15 +24,75 @@ const client = new Client({
     partials: [Partials.Channel, Partials.Message, Partials.GuildMember]
 });
 
-const liveLogs = [];
+function escapeHtml(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function loadLogsStore() {
+    try {
+        if (!fs.existsSync(LOGS_FILE)) return [];
+        const raw = fs.readFileSync(LOGS_FILE, 'utf8');
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.slice(0, 200).map(item => ({
+            type: String(item.type || 'INFO'),
+            message: String(item.message || ''),
+            time: String(item.time || ''),
+            category: String(item.category || 'SYSTEM')
+        }));
+    } catch (err) {
+        console.error('Failed loading logs store:', err.message);
+        return [];
+    }
+}
+
+const liveLogs = loadLogsStore();
+
+function saveLogsStore() {
+    try {
+        const tempFile = `${LOGS_FILE}.tmp`;
+        fs.writeFileSync(tempFile, JSON.stringify(liveLogs.slice(0, 200), null, 2), 'utf8');
+        fs.renameSync(tempFile, LOGS_FILE);
+    } catch (err) {
+        console.error('Failed saving logs store:', err.message);
+    }
+}
+
 function addLog(type, message, category = 'SYSTEM') {
     const time = new Date().toLocaleTimeString('ar-SA');
     liveLogs.unshift({ type, message, time, category });
     if (liveLogs.length > 200) liveLogs.pop();
+    saveLogsStore();
 }
 
 function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+const rateBuckets = new Map();
+function rateLimit(maxRequests = 30, windowMs = 60000) {
+    return (req, res, next) => {
+        const key = `${(req.session && req.session.user && req.session.user.id) || req.ip || 'anon'}:${req.path}`;
+        const now = Date.now();
+        const entry = rateBuckets.get(key);
+
+        if (!entry || now - entry.start > windowMs) {
+            rateBuckets.set(key, { start: now, count: 1 });
+            return next();
+        }
+
+        if (entry.count >= maxRequests) {
+            return res.status(429).json({ message: 'تم تجاوز الحد المسموح للطلبات مؤقتا، انتظر قليلا.' });
+        }
+
+        entry.count += 1;
+        return next();
+    };
 }
 
 const PERMISSION_KEYS = [
@@ -83,7 +145,7 @@ function loadPermissionsStore() {
         userRoleAssignments: {}
     };
 
-    const candidates = [DATA_FILE, BACKUP_FILE];
+    const candidates = [PERMS_FILE, PERMS_BACKUP_FILE];
     for (const filePath of candidates) {
         try {
             if (!fs.existsSync(filePath)) continue;
@@ -136,15 +198,15 @@ function savePermissionsStore() {
             userRoleAssignments
         }, null, 2);
 
-        if (fs.existsSync(DATA_FILE)) {
+        if (fs.existsSync(PERMS_FILE)) {
             try {
-                fs.copyFileSync(DATA_FILE, BACKUP_FILE);
+                fs.copyFileSync(PERMS_FILE, PERMS_BACKUP_FILE);
             } catch (e) {}
         }
 
-        const tempFile = `${DATA_FILE}.tmp`;
+        const tempFile = `${PERMS_FILE}.tmp`;
         fs.writeFileSync(tempFile, payload, 'utf8');
-        fs.renameSync(tempFile, DATA_FILE);
+        fs.renameSync(tempFile, PERMS_FILE);
     } catch (err) {
         console.error('Failed saving permissions store:', err.message);
         addLog('SYSTEM', `فشل حفظ ملف الصلاحيات: ${err.message}`, 'SYSTEM');
@@ -233,10 +295,12 @@ app.set('trust proxy', 1);
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
 app.use(session({
-    secret: process.env.SESSION_SECRET || 'tox-secure-oauth-key-2026',
+    secret: process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'),
     resave: false,
     saveUninitialized: false,
     cookie: {
+        httpOnly: true,
+        sameSite: 'lax',
         secure: 'auto',
         maxAge: 24 * 60 * 60 * 1000
     }
@@ -284,7 +348,7 @@ async function checkAuth(req, res, next) {
                     <head><meta charset="UTF-8"><title>غير موجود</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
                     <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
                         <h1 style="color:#f87171;">غير مصرح لك بالدخول</h1>
-                        <p style="color:#94a3b8;margin-top:10px;">حسابك لا يملك صلاحية مسجلة في اللوحة ولا يحمل رتبة (${REQUIRED_ROLE_NAME}).</p>
+                        <p style="color:#94a3b8;margin-top:10px;">حسابك لا يملك صلاحية مسجلة في اللوحة ولا يحمل رتبة (${escapeHtml(REQUIRED_ROLE_NAME)}).</p>
                         <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">تسجيل بحساب آخر</a>
                     </body>
                     </html>
@@ -296,7 +360,7 @@ async function checkAuth(req, res, next) {
                 <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
                 <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
                     <h1 style="color:#f87171;">غير مصرح لك بالدخول</h1>
-                    <p style="color:#94a3b8;margin-top:10px;">حسابك لم يُمنح صلاحية دخول عبر الآيدي ولم يحمل رتبة (${REQUIRED_ROLE_NAME}).</p>
+                    <p style="color:#94a3b8;margin-top:10px;">حسابك لم يُمنح صلاحية دخول عبر الآيدي ولم يحمل رتبة (${escapeHtml(REQUIRED_ROLE_NAME)}).</p>
                     <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">تسجيل بحساب آخر</a>
                 </body>
                 </html>
@@ -310,7 +374,7 @@ async function checkAuth(req, res, next) {
 
         next();
     } catch (e) {
-        return res.status(500).send("خطأ في السيرفر: " + e.message);
+        return res.status(500).send("خطأ في السيرفر: " + escapeHtml(e.message));
     }
 }
 
@@ -332,7 +396,7 @@ function getLoginPage() {
     <body>
         <div class="login-card">
             <h1>TOX Panel</h1>
-            <p>لوحة التحكم محمية بنظام تسجيل دخول. يرجى الدخول بحساب ديسكورد للتحقق من الصلاحية أو رتبة (${REQUIRED_ROLE_NAME}).</p>
+            <p>لوحة التحكم محمية بنظام تسجيل دخول. يرجى الدخول بحساب ديسكورد للتحقق من الصلاحية أو رتبة (${escapeHtml(REQUIRED_ROLE_NAME)}).</p>
             <a href="/auth/discord" class="btn-discord">تسجيل الدخول بواسطة Discord</a>
         </div>
     </body>
@@ -343,14 +407,22 @@ app.get('/auth/discord', (req, res) => {
     if (!CLIENT_ID) {
         return res.status(500).send("خطأ: متغير CLIENT_ID غير مضبوط.");
     }
+    const state = crypto.randomBytes(16).toString('hex');
+    req.session.oauthState = state;
     const redirectUri = getRedirectUri(req);
-    const authUrl = `https://discord.com/api/oauth2/authorize?client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=identify%20guilds.members.read`;
+    const authUrl = `https://discord.com/api/oauth2/authorize?client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=identify%20guilds.members.read&state=${encodeURIComponent(state)}`;
     res.redirect(authUrl);
 });
 
 app.get('/auth/discord/callback', async (req, res) => {
     const code = req.query.code;
-    if (!code) return res.redirect('/');
+    const returnedState = req.query.state;
+    const expectedState = req.session.oauthState;
+    delete req.session.oauthState;
+
+    if (!code || !expectedState || returnedState !== expectedState) {
+        return res.redirect('/');
+    }
 
     if (!CLIENT_ID || !CLIENT_SECRET) {
         return res.status(500).send("خطأ: متغيرات CLIENT_ID أو CLIENT_SECRET غير مضبوطة.");
@@ -401,10 +473,11 @@ app.get('/logout', (req, res) => {
 });
 
 function getLayout(title, activePage, content, user, access) {
-    const botName = client.user ? client.user.username : 'TOX Shield';
+    const botName = escapeHtml(client.user ? client.user.username : 'TOX Shield');
     const status = client.isReady() ? 'متصل' : 'غير متصل';
-    const userName = user ? user.username : 'مشرف';
-    const roleLabel = access ? access.roleName : REQUIRED_ROLE_NAME;
+    const userName = escapeHtml(user ? user.username : 'مشرف');
+    const roleLabel = escapeHtml(access ? access.roleName : REQUIRED_ROLE_NAME);
+    const safeTitle = escapeHtml(title);
 
     const canActions = hasPerm(access, 'actions_view') ||
         hasPerm(access, 'member_lookup') ||
@@ -423,7 +496,7 @@ function getLayout(title, activePage, content, user, access) {
     <html lang="ar" dir="rtl">
     <head>
         <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>${title} | ${botName}</title>
+        <title>${safeTitle} | ${botName}</title>
         <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
         <style>
             * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Cairo', sans-serif; }
@@ -583,7 +656,7 @@ app.get('/actions', checkAuth, (req, res) => {
     const renderLogs = (cat) => {
         const filtered = liveLogs.filter(l => l.category === cat);
         if (filtered.length === 0) return '<li style="color:#64748b;text-align:center;padding:12px;">لا توجد سجلات حاليا...</li>';
-        return filtered.map(l => `<li><span><strong>[${l.type}]</strong> ${l.message}</span> <span class="time">${l.time}</span></li>`).join('');
+        return filtered.map(l => `<li><span><strong>[${escapeHtml(l.type)}]</strong> ${escapeHtml(l.message)}</span> <span class="time">${escapeHtml(l.time)}</span></li>`).join('');
     };
 
     const content = `
@@ -682,6 +755,10 @@ app.get('/actions', checkAuth, (req, res) => {
         </div>
 
         <script>
+            function esc(str) {
+                return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            }
+
             function lookupMember() {
                 const userId = document.getElementById('lookupUserId').value.trim();
                 const box = document.getElementById('memberInfoBox');
@@ -693,14 +770,14 @@ app.get('/actions', checkAuth, (req, res) => {
                     .then(res => res.json().then(d => ({ ok: res.ok, data: d })))
                     .then(({ ok, data }) => {
                         if (!ok) {
-                            box.innerHTML = '<span style="color:#f87171;">' + data.message + '</span>';
+                            box.innerHTML = '<span style="color:#f87171;">' + esc(data.message) + '</span>';
                             return;
                         }
                         box.innerHTML =
-                            '<p><strong>الاسم:</strong> ' + data.tag + ' (' + data.id + ')</p>' +
-                            '<p><strong>الاسم داخل السيرفر:</strong> ' + data.nickname + '</p>' +
-                            '<p><strong>تاريخ الدخول:</strong> ' + data.joinedAt + '</p>' +
-                            '<p><strong>الرتب:</strong> ' + (data.roles.length ? data.roles.join(' ، ') : 'لا توجد رتب') + '</p>';
+                            '<p><strong>الاسم:</strong> ' + esc(data.tag) + ' (' + esc(data.id) + ')</p>' +
+                            '<p><strong>الاسم داخل السيرفر:</strong> ' + esc(data.nickname) + '</p>' +
+                            '<p><strong>تاريخ الدخول:</strong> ' + esc(data.joinedAt) + '</p>' +
+                            '<p><strong>الرتب:</strong> ' + (data.roles.length ? data.roles.map(esc).join(' ، ') : 'لا توجد رتب') + '</p>';
                     })
                     .catch(() => {
                         box.innerHTML = '<span style="color:#f87171;">تعذر جلب بيانات العضو.</span>';
@@ -743,12 +820,12 @@ app.get('/actions', checkAuth, (req, res) => {
                     .then(res => res.json().then(d => ({ ok: res.ok, data: d })))
                     .then(({ ok, data }) => {
                         if (!ok) {
-                            box.innerHTML = '<span style="color:#f87171;">' + data.message + '</span>';
+                            box.innerHTML = '<span style="color:#f87171;">' + esc(data.message) + '</span>';
                             return;
                         }
                         box.innerHTML =
-                            '<p><strong>الحالة:</strong> محظور (' + data.tag + ')</p>' +
-                            '<p><strong>سبب الحظر:</strong> ' + data.reason + '</p>';
+                            '<p><strong>الحالة:</strong> محظور (' + esc(data.tag) + ')</p>' +
+                            '<p><strong>سبب الحظر:</strong> ' + esc(data.reason) + '</p>';
                     })
                     .catch(() => {
                         box.innerHTML = '<span style="color:#f87171;">تعذر فحص حالة الحظر.</span>';
@@ -885,7 +962,7 @@ app.get('/suspend', checkAuth, requirePerm('suspend_manage', false), (req, res) 
 
 app.get('/logs', checkAuth, requirePerm('logs_view', false), (req, res) => {
     const allItems = liveLogs.map((l) =>
-        `<li data-cat="${l.category.toLowerCase()}" data-text="${(l.type + ' ' + l.message).toLowerCase()}"><span><strong>[${l.category}]</strong> ${l.message}</span> <span class="time">${l.time}</span></li>`
+        `<li data-cat="${escapeHtml(l.category.toLowerCase())}" data-text="${escapeHtml((l.type + ' ' + l.message).toLowerCase())}"><span><strong>[${escapeHtml(l.category)}]</strong> ${escapeHtml(l.message)}</span> <span class="time">${escapeHtml(l.time)}</span></li>`
     ).join('');
 
     const content = `
@@ -932,7 +1009,7 @@ app.get('/permissions', checkAuth, (req, res) => {
             <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
             <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
                 <h1 style="color:#f87171;">خاص بالمسؤول الأساسي فقط</h1>
-                <p style="color:#94a3b8;margin-top:10px;">إدارة الصلاحيات متاحة لحاملي رتبة (${REQUIRED_ROLE_NAME}) فقط.</p>
+                <p style="color:#94a3b8;margin-top:10px;">إدارة الصلاحيات متاحة لحاملي رتبة (${escapeHtml(REQUIRED_ROLE_NAME)}) فقط.</p>
                 <a href="/" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">العودة للرئيسية</a>
             </body>
             </html>
@@ -940,21 +1017,21 @@ app.get('/permissions', checkAuth, (req, res) => {
     }
 
     const permCheckboxes = PERMISSION_KEYS.map(p =>
-        `<label class="perm-item"><input type="checkbox" class="perm-cb" value="${p.key}"><span>${p.label}</span></label>`
+        `<label class="perm-item"><input type="checkbox" class="perm-cb" value="${escapeHtml(p.key)}"><span>${escapeHtml(p.label)}</span></label>`
     ).join('');
 
     const roleOptions = Object.entries(customRoles).map(([id, r]) =>
-        `<option value="${id}">${r.name} (${id})</option>`
+        `<option value="${escapeHtml(id)}">${escapeHtml(r.name)} (${escapeHtml(id)})</option>`
     ).join('');
 
     const rolesTableRows = Object.entries(customRoles).map(([id, r]) => {
         const enabledNames = PERMISSION_KEYS.filter(p => r.permissions[p.key]).map(p => p.label);
         return `
             <tr>
-                <td><strong>${r.name}</strong></td>
-                <td>${id}</td>
-                <td>${enabledNames.length ? enabledNames.join(' ، ') : 'بدون خواص'}</td>
-                <td><button class="action-btn btn-ban" style="padding:5px 10px;min-width:65px;font-size:11px;" onclick="deleteCustomRole('${id}')">حذف</button></td>
+                <td><strong>${escapeHtml(r.name)}</strong></td>
+                <td>${escapeHtml(id)}</td>
+                <td>${enabledNames.length ? enabledNames.map(escapeHtml).join(' ، ') : 'بدون خواص'}</td>
+                <td><button class="action-btn btn-ban" style="padding:5px 10px;min-width:65px;font-size:11px;" onclick="deleteCustomRole('${escapeHtml(id)}')">حذف</button></td>
             </tr>
         `;
     }).join('');
@@ -963,9 +1040,9 @@ app.get('/permissions', checkAuth, (req, res) => {
         const rName = customRoles[rid] ? `${customRoles[rid].name} (${rid})` : rid;
         return `
             <tr>
-                <td>${uid}</td>
-                <td>${rName}</td>
-                <td><button class="action-btn btn-ban" style="padding:5px 10px;min-width:65px;font-size:11px;" onclick="revokeUserPerm('${uid}')">سحب</button></td>
+                <td>${escapeHtml(uid)}</td>
+                <td>${escapeHtml(rName)}</td>
+                <td><button class="action-btn btn-ban" style="padding:5px 10px;min-width:65px;font-size:11px;" onclick="revokeUserPerm('${escapeHtml(uid)}')">سحب</button></td>
             </tr>
         `;
     }).join('');
@@ -981,7 +1058,7 @@ app.get('/permissions', checkAuth, (req, res) => {
 
             <div class="box" style="margin-bottom: 0;">
                 <h2>منح صلاحية لشخص عبر آيدي الحساب</h2>
-                <p style="color:#94a3b8;font-size:12px;margin-bottom:10px;">رتبة ${REQUIRED_ROLE_NAME} مخصصة للمسؤول الأساسي، وهنا تمنح صلاحية بالآيدي لأي شخص ليدخل اللوحة حسب الخواص المحددة.</p>
+                <p style="color:#94a3b8;font-size:12px;margin-bottom:10px;">رتبة ${escapeHtml(REQUIRED_ROLE_NAME)} مخصصة للمسؤول الأساسي، وهنا تمنح صلاحية بالآيدي لأي شخص ليدخل اللوحة حسب الخواص المحددة.</p>
                 <input type="text" id="targetAdminId" placeholder="الصق آيدي الشخص هنا...">
                 <select id="assignRoleSelect">
                     ${roleOptions || '<option value="">لا توجد صلاحيات محفوظة</option>'}
@@ -1093,7 +1170,7 @@ app.get('/permissions', checkAuth, (req, res) => {
     res.send(getLayout('إعطاء صلاحيات', 'permissions', content, req.session.user, req.access));
 });
 
-app.post('/api/permissions/role/create', checkAuth, (req, res) => {
+app.post('/api/permissions/role/create', checkAuth, rateLimit(20, 60000), (req, res) => {
     if (!req.access || !req.access.isOwnerAdmin) {
         return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
     }
@@ -1113,7 +1190,7 @@ app.post('/api/permissions/role/create', checkAuth, (req, res) => {
     res.json({ message: `تم إنشاء الصلاحية [${customRoles[roleId].name}] بنجاح.` });
 });
 
-app.post('/api/permissions/role/delete', checkAuth, (req, res) => {
+app.post('/api/permissions/role/delete', checkAuth, rateLimit(20, 60000), (req, res) => {
     if (!req.access || !req.access.isOwnerAdmin) {
         return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
     }
@@ -1135,7 +1212,7 @@ app.post('/api/permissions/role/delete', checkAuth, (req, res) => {
     res.json({ message: 'تم حذف الصلاحية بنجاح.' });
 });
 
-app.post('/api/permissions/user/assign', checkAuth, (req, res) => {
+app.post('/api/permissions/user/assign', checkAuth, rateLimit(25, 60000), (req, res) => {
     if (!req.access || !req.access.isOwnerAdmin) {
         return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
     }
@@ -1152,7 +1229,7 @@ app.post('/api/permissions/user/assign', checkAuth, (req, res) => {
     res.json({ message: `تم منح صلاحية ${customRoles[roleId].name} للآيدي ${cleanId}.` });
 });
 
-app.post('/api/permissions/user/revoke', checkAuth, (req, res) => {
+app.post('/api/permissions/user/revoke', checkAuth, rateLimit(25, 60000), (req, res) => {
     if (!req.access || !req.access.isOwnerAdmin) {
         return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
     }
@@ -1219,7 +1296,7 @@ app.get('/api/ban/:id', checkAuth, requirePerm('ban_manage', true), async (req, 
     }
 });
 
-app.post('/api/action', checkAuth, async (req, res) => {
+app.post('/api/action', checkAuth, rateLimit(30, 60000), async (req, res) => {
     const { type, userId, reason, minutes } = req.body;
     const neededPerm = type === 'ban' ? 'ban_manage' : 'punish_basic';
     if (!hasPerm(req.access, neededPerm)) {
@@ -1254,7 +1331,7 @@ app.post('/api/action', checkAuth, async (req, res) => {
     }
 });
 
-app.post('/api/role', checkAuth, requirePerm('roles_manage', true), async (req, res) => {
+app.post('/api/role', checkAuth, rateLimit(30, 60000), requirePerm('roles_manage', true), async (req, res) => {
     const { action, userId, roleId } = req.body;
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
@@ -1277,7 +1354,7 @@ app.post('/api/role', checkAuth, requirePerm('roles_manage', true), async (req, 
     }
 });
 
-app.post('/api/unban', checkAuth, requirePerm('ban_manage', true), async (req, res) => {
+app.post('/api/unban', checkAuth, rateLimit(25, 60000), requirePerm('ban_manage', true), async (req, res) => {
     const { userId } = req.body;
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
@@ -1294,7 +1371,7 @@ app.post('/api/unban', checkAuth, requirePerm('ban_manage', true), async (req, r
     }
 });
 
-app.post('/api/nickname', checkAuth, requirePerm('nickname_manage', true), async (req, res) => {
+app.post('/api/nickname', checkAuth, rateLimit(30, 60000), requirePerm('nickname_manage', true), async (req, res) => {
     const { userId, nickname } = req.body;
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
@@ -1310,7 +1387,7 @@ app.post('/api/nickname', checkAuth, requirePerm('nickname_manage', true), async
     }
 });
 
-app.post('/api/channel/lock', checkAuth, requirePerm('channels_manage', true), async (req, res) => {
+app.post('/api/channel/lock', checkAuth, rateLimit(25, 60000), requirePerm('channels_manage', true), async (req, res) => {
     const { channelId, mode } = req.body;
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
@@ -1336,7 +1413,7 @@ app.post('/api/channel/lock', checkAuth, requirePerm('channels_manage', true), a
     }
 });
 
-app.post('/api/channel/create', checkAuth, requirePerm('channels_manage', true), async (req, res) => {
+app.post('/api/channel/create', checkAuth, rateLimit(15, 60000), requirePerm('channels_manage', true), async (req, res) => {
     const { name, type } = req.body;
     if (!name) return res.status(400).json({ message: 'اسم الروم مطلوب.' });
 
@@ -1355,7 +1432,7 @@ app.post('/api/channel/create', checkAuth, requirePerm('channels_manage', true),
     }
 });
 
-app.post('/api/channel/message', checkAuth, requirePerm('messages_send', true), async (req, res) => {
+app.post('/api/channel/message', checkAuth, rateLimit(25, 60000), requirePerm('messages_send', true), async (req, res) => {
     const { channelId, message } = req.body;
     if (!channelId || !message) {
         return res.status(400).json({ message: 'أدخل آيدي الروم ونص الرسالة.' });
@@ -1376,7 +1453,7 @@ app.post('/api/channel/message', checkAuth, requirePerm('messages_send', true), 
     }
 });
 
-app.post('/api/dm', checkAuth, requirePerm('messages_send', true), async (req, res) => {
+app.post('/api/dm', checkAuth, rateLimit(25, 60000), requirePerm('messages_send', true), async (req, res) => {
     const { userId, message } = req.body;
     if (!userId || !message) {
         return res.status(400).json({ message: 'أدخل آيدي العضو ونص الرسالة.' });
@@ -1396,7 +1473,7 @@ app.post('/api/dm', checkAuth, requirePerm('messages_send', true), async (req, r
     }
 });
 
-app.post('/api/suspend', checkAuth, requirePerm('suspend_manage', true), async (req, res) => {
+app.post('/api/suspend', checkAuth, rateLimit(25, 60000), requirePerm('suspend_manage', true), async (req, res) => {
     const { userId, reason, mode } = req.body;
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
@@ -1404,7 +1481,7 @@ app.post('/api/suspend', checkAuth, requirePerm('suspend_manage', true), async (
         if (!member) return res.status(404).json({ message: 'العضو غير موجود في السيرفر.' });
 
         if (mode === 'unsuspend') {
-            await member.roles.remove(SUSPEND_ROLE_ID).catch(() => {});
+            await member.roles.remove(SUSPEND_ROLE_ID);
             try {
                 await member.send(`تنبيه إداري:\nتم فك إيقاف الخدمات عنك في السيرفر.\nالسبب: ${reason}`);
             } catch (err) {}
@@ -1413,8 +1490,8 @@ app.post('/api/suspend', checkAuth, requirePerm('suspend_manage', true), async (
             return res.json({ message: 'تم فك إيقاف الخدمات بنجاح.' });
         }
 
-        const rolesToRemove = member.roles.cache.filter(r => r.id !== guild.id && r.managed === false);
-        await member.roles.remove(rolesToRemove).catch(() => {});
+        const rolesToRemove = member.roles.cache.filter(r => r.id !== guild.id && r.managed === false && r.id !== SUSPEND_ROLE_ID);
+        await member.roles.remove(rolesToRemove);
         await member.roles.add(SUSPEND_ROLE_ID);
 
         try {
@@ -1424,11 +1501,11 @@ app.post('/api/suspend', checkAuth, requirePerm('suspend_manage', true), async (
         addLog('SUSPEND', `إيقاف خدمات العضو ${member.user.tag} - السبب: ${reason}`, 'ACTIONS');
         res.json({ message: 'تم إيقاف خدمات العضو بنجاح وسحب رتبه.' });
     } catch (e) {
-        res.status(500).json({ message: 'حدث خطأ، تأكد أن رتبة البوت أعلى من رتبة إيقاف الخدمات وبقية الرتب.' });
+        res.status(500).json({ message: 'تعذر إتمام إيقاف الخدمات، تأكد أن رتبة البوت أعلى من رتبة إيقاف الخدمات وبقية الرتب.' });
     }
 });
 
-app.post('/api/broadcast', checkAuth, requirePerm('messages_send', true), async (req, res) => {
+app.post('/api/broadcast', checkAuth, rateLimit(5, 60000), requirePerm('messages_send', true), async (req, res) => {
     const { message } = req.body;
     if (!message) return res.status(400).json({ message: 'الرسالة فارغة.' });
 
@@ -1436,18 +1513,21 @@ app.post('/api/broadcast', checkAuth, requirePerm('messages_send', true), async 
         const guild = await client.guilds.fetch(GUILD_ID);
         const members = await guild.members.fetch();
         let successCount = 0;
+        let failedCount = 0;
 
         for (const [, member] of members) {
             if (!member.user.bot) {
                 try {
                     await member.send(`رسالة إدارية:\n\n${message}`);
                     successCount++;
-                } catch (err) {}
+                } catch (err) {
+                    failedCount++;
+                }
                 await sleep(250);
             }
         }
-        addLog('BROADCAST', `إرسال رسالة لـ ${successCount} عضو`, 'ACTIONS');
-        res.json({ message: `تم الإرسال بنجاح إلى ${successCount} عضو.` });
+        addLog('BROADCAST', `إرسال رسالة لـ ${successCount} عضو (فشل: ${failedCount})`, 'ACTIONS');
+        res.json({ message: `تم الإرسال إلى ${successCount} عضو (تعذر الإرسال لـ ${failedCount}).` });
     } catch (e) {
         res.status(500).json({ message: 'حدث خطأ أثناء الإرسال الجماعي.' });
     }
