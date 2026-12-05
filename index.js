@@ -11,6 +11,9 @@ const PORT = process.env.PORT || 10000;
 const PERMS_FILE = path.join(__dirname, 'permissions-data.json');
 const PERMS_BACKUP_FILE = path.join(__dirname, 'permissions-data.bak.json');
 const LOGS_FILE = path.join(__dirname, 'logs-data.json');
+const ALERTS_FILE = path.join(__dirname, 'alerts-data.json');
+const REQUESTS_FILE = path.join(__dirname, 'requests-data.json');
+const PROFILES_FILE = path.join(__dirname, 'profiles-data.json');
 const ALERT_CHANNEL_ID = '1572146302039367741';
 
 const client = new Client({
@@ -32,6 +35,12 @@ function escapeHtml(value) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+}
+
+function writeJsonAtomic(filePath, data) {
+    const tempFile = `${filePath}.tmp`;
+    fs.writeFileSync(tempFile, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tempFile, filePath);
 }
 
 function loadLogsStore() {
@@ -56,9 +65,7 @@ const liveLogs = loadLogsStore();
 
 function saveLogsStore() {
     try {
-        const tempFile = `${LOGS_FILE}.tmp`;
-        fs.writeFileSync(tempFile, JSON.stringify(liveLogs.slice(0, 200), null, 2), 'utf8');
-        fs.renameSync(tempFile, LOGS_FILE);
+        writeJsonAtomic(LOGS_FILE, liveLogs.slice(0, 200));
     } catch (err) {
         console.error('Failed saving logs store:', err.message);
     }
@@ -69,6 +76,108 @@ function addLog(type, message, category = 'SYSTEM') {
     liveLogs.unshift({ type, message, time, category });
     if (liveLogs.length > 200) liveLogs.pop();
     saveLogsStore();
+}
+
+function loadAlertsStore() {
+    try {
+        if (!fs.existsSync(ALERTS_FILE)) return [];
+        const parsed = JSON.parse(fs.readFileSync(ALERTS_FILE, 'utf8'));
+        if (!Array.isArray(parsed)) return [];
+        return parsed.slice(0, 200);
+    } catch (err) {
+        console.error('Failed loading alerts store:', err.message);
+        return [];
+    }
+}
+
+const securityAlerts = loadAlertsStore();
+
+function saveAlertsStore() {
+    try {
+        writeJsonAtomic(ALERTS_FILE, securityAlerts.slice(0, 200));
+    } catch (err) {
+        console.error('Failed saving alerts store:', err.message);
+    }
+}
+
+function loadRequestsStore() {
+    try {
+        if (!fs.existsSync(REQUESTS_FILE)) return { counter: 1000, items: [] };
+        const parsed = JSON.parse(fs.readFileSync(REQUESTS_FILE, 'utf8'));
+        return {
+            counter: Number.isFinite(parsed.counter) ? parsed.counter : 1000,
+            items: Array.isArray(parsed.items) ? parsed.items : []
+        };
+    } catch (err) {
+        console.error('Failed loading requests store:', err.message);
+        return { counter: 1000, items: [] };
+    }
+}
+
+const requestsStore = loadRequestsStore();
+
+function saveRequestsStore() {
+    try {
+        writeJsonAtomic(REQUESTS_FILE, requestsStore);
+    } catch (err) {
+        console.error('Failed saving requests store:', err.message);
+    }
+}
+
+function loadProfilesStore() {
+    try {
+        if (!fs.existsSync(PROFILES_FILE)) return {};
+        const parsed = JSON.parse(fs.readFileSync(PROFILES_FILE, 'utf8'));
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (err) {
+        console.error('Failed loading profiles store:', err.message);
+        return {};
+    }
+}
+
+const staffProfiles = loadProfilesStore();
+
+function saveProfilesStore() {
+    try {
+        writeJsonAtomic(PROFILES_FILE, staffProfiles);
+    } catch (err) {
+        console.error('Failed saving profiles store:', err.message);
+    }
+}
+
+function ensureStaffProfile(userId, username = '', avatar = '') {
+    const id = String(userId || '').trim();
+    if (!id) return null;
+    if (!staffProfiles[id]) {
+        staffProfiles[id] = {
+            userId: id,
+            username: username || `Admin_${id.slice(-4)}`,
+            avatar: avatar || '',
+            department: 'الإدارة العامة',
+            joinedAt: new Date().toLocaleDateString('ar-SA'),
+            actionsCount: 0,
+            ticketsClosed: 0,
+            rating: 5,
+            honors: [],
+            notes: [],
+            history: []
+        };
+    } else {
+        if (username) staffProfiles[id].username = username;
+        if (avatar) staffProfiles[id].avatar = avatar;
+    }
+    return staffProfiles[id];
+}
+
+function recordStaffAction(user) {
+    if (!user || !user.id) return;
+    const avatarUrl = user.avatar
+        ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=128`
+        : '';
+    const profile = ensureStaffProfile(user.id, user.username, avatarUrl);
+    if (!profile) return;
+    profile.actionsCount = (Number(profile.actionsCount) || 0) + 1;
+    saveProfilesStore();
 }
 
 const recentBanAlertKeys = new Map();
@@ -113,6 +222,80 @@ async function sendBanWarning(guild, targetUser, reason, executorLabel) {
     }
 }
 
+async function createSecurityAlert({ title, description, executorName, executorId, eventName, targetLabel, sendDiscord = true }) {
+    const timeText = new Date().toLocaleTimeString('ar-SA');
+    const fullTimeText = new Date().toLocaleString('ar-SA');
+    const alertItem = {
+        id: `ALT-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        title: String(title || 'تنبيه أمني'),
+        description: String(description || 'تم رصد نشاط غير معتاد'),
+        executorName: String(executorName || 'غير معروف'),
+        executorId: executorId ? String(executorId) : '',
+        eventName: String(eventName || 'حدث نظام'),
+        targetLabel: String(targetLabel || 'غير محدد'),
+        time: timeText,
+        fullTime: fullTimeText,
+        suspendedAccess: false
+    };
+
+    securityAlerts.unshift(alertItem);
+    if (securityAlerts.length > 200) securityAlerts.pop();
+    saveAlertsStore();
+
+    addLog('ALERT', `${alertItem.title} - المنفذ: ${alertItem.executorName} (${alertItem.targetLabel})`, 'SYSTEM');
+
+    if (sendDiscord && ALERT_CHANNEL_ID) {
+        try {
+            let channel = client.channels.cache.get(ALERT_CHANNEL_ID);
+            if (!channel) {
+                channel = await client.channels.fetch(ALERT_CHANNEL_ID).catch(() => null);
+            }
+            if (channel && channel.isTextBased()) {
+                await channel.send(
+                    `مركز الإنذارات\n` +
+                    `${alertItem.title}\n` +
+                    `${alertItem.description}\n` +
+                    `تفاصيل الحدث\n` +
+                    `المنفذ: ${alertItem.executorName}\n` +
+                    `الحدث: ${alertItem.eventName}\n` +
+                    `الهدف: ${alertItem.targetLabel}\n` +
+                    `الوقت: ${alertItem.fullTime}`
+                );
+            }
+        } catch (err) {
+            console.error('Failed sending security alert to Discord:', err.message);
+        }
+    }
+
+    return alertItem;
+}
+
+const channelDeleteTracker = [];
+const banSpikeTracker = [];
+
+async function fetchRecentAuditExecutor(guild, auditType, targetId = null) {
+    try {
+        if (!guild || !guild.members || !guild.members.me || !guild.members.me.permissions.has('ViewAuditLog')) {
+            return { name: 'غير محدد', id: '', reason: '' };
+        }
+        const logs = await guild.fetchAuditLogs({ type: auditType, limit: 5 }).catch(() => null);
+        if (!logs || !logs.entries) return { name: 'غير محدد', id: '', reason: '' };
+        const now = Date.now();
+        const entry = logs.entries.find(e =>
+            now - e.createdTimestamp < 15000 &&
+            (!targetId || (e.target && e.target.id === targetId))
+        );
+        if (!entry) return { name: 'غير محدد', id: '', reason: '' };
+        return {
+            name: entry.executor ? (entry.executor.tag || entry.executor.username) : 'غير محدد',
+            id: entry.executor ? entry.executor.id : '',
+            reason: entry.reason || ''
+        };
+    } catch (e) {
+        return { name: 'غير محدد', id: '', reason: '' };
+    }
+}
+
 function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -148,7 +331,10 @@ const PERMISSION_KEYS = [
     { key: 'channels_manage', label: 'قفل وفتح وإنشاء الرومات' },
     { key: 'messages_send', label: 'إرسال رسائل للرومات والخاص والتعميم' },
     { key: 'suspend_manage', label: 'إيقاف وفك إيقاف الخدمات' },
-    { key: 'logs_view', label: 'عرض وتصدير السجلات المباشرة' }
+    { key: 'logs_view', label: 'عرض وتصدير السجلات المباشرة' },
+    { key: 'alerts_view', label: 'عرض مركز الإنذارات التلقائية' },
+    { key: 'requests_use', label: 'رفع ومراجعة الطلبات الداخلية' },
+    { key: 'profiles_view', label: 'عرض وإدارة الهوية الإدارية' }
 ];
 
 const ALL_PERMS = PERMISSION_KEYS.reduce((acc, p) => {
@@ -169,7 +355,10 @@ const DEFAULT_CUSTOM_ROLES = {
             channels_manage: true,
             messages_send: false,
             suspend_manage: false,
-            logs_view: true
+            logs_view: true,
+            alerts_view: true,
+            requests_use: true,
+            profiles_view: true
         }
     }
 };
@@ -236,10 +425,10 @@ const userRoleAssignments = initialStore.userRoleAssignments;
 
 function savePermissionsStore() {
     try {
-        const payload = JSON.stringify({
+        const payload = {
             customRoles,
             userRoleAssignments
-        }, null, 2);
+        };
 
         if (fs.existsSync(PERMS_FILE)) {
             try {
@@ -247,9 +436,7 @@ function savePermissionsStore() {
             } catch (e) {}
         }
 
-        const tempFile = `${PERMS_FILE}.tmp`;
-        fs.writeFileSync(tempFile, payload, 'utf8');
-        fs.renameSync(tempFile, PERMS_FILE);
+        writeJsonAtomic(PERMS_FILE, payload);
     } catch (err) {
         console.error('Failed saving permissions store:', err.message);
         addLog('SYSTEM', `فشل حفظ ملف الصلاحيات: ${err.message}`, 'SYSTEM');
@@ -410,6 +597,12 @@ async function checkAuth(req, res, next) {
             `);
         }
 
+        const avatarUrl = req.session.user.avatar
+            ? `https://cdn.discordapp.com/avatars/${req.session.user.id}/${req.session.user.avatar}.png?size=128`
+            : '';
+        ensureStaffProfile(req.session.user.id, req.session.user.username, avatarUrl);
+        saveProfilesStore();
+
         if (!req.session.loggedAccess) {
             req.session.loggedAccess = true;
             addLog('LOGIN', `دخول ${req.session.user.username} (${req.session.user.id}) - الصلاحية: ${access.roleName}`, 'AUTH');
@@ -532,6 +725,9 @@ function getLayout(title, activePage, content, user, access) {
         hasPerm(access, 'messages_send');
     const canSuspend = hasPerm(access, 'suspend_manage');
     const canLogs = hasPerm(access, 'logs_view');
+    const canAlerts = hasPerm(access, 'alerts_view');
+    const canRequests = hasPerm(access, 'requests_use');
+    const canProfiles = hasPerm(access, 'profiles_view');
     const isOwner = Boolean(access && access.isOwnerAdmin);
 
     return `
@@ -587,6 +783,17 @@ function getLayout(title, activePage, content, user, access) {
             .data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
             .data-table th, .data-table td { padding: 10px 12px; border-bottom: 1px solid #1b2840; text-align: right; color: #cbd5e1; }
             .data-table th { color: #38bdf8; font-weight: 800; background: #080d18; }
+            .alert-card { background: #080d18; border: 1px solid #1e2d48; border-right: 4px solid #dc2626; padding: 14px 16px; border-radius: 10px; margin-bottom: 12px; }
+            .req-card { background: #080d18; border: 1px solid #1e2d48; padding: 14px 16px; border-radius: 10px; margin-bottom: 12px; }
+            .profile-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; }
+            .profile-card { background: #080d18; border: 1px solid #1e2d48; padding: 18px; border-radius: 12px; }
+            .profile-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid #152036; }
+            .profile-avatar { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; background: #132038; border: 1px solid #223557; display: flex; align-items: center; justify-content: center; font-weight: 800; color: #38bdf8; }
+            .mini-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+            .mini-stat { background: #0c1424; border: 1px solid #1b2840; padding: 8px; border-radius: 8px; text-align: center; }
+            .mini-stat .num { color: #38bdf8; font-weight: 900; font-size: 15px; }
+            .mini-stat .txt { color: #94a3b8; font-size: 11px; }
+            .badge-status { display: inline-block; padding: 2px 9px; border-radius: 6px; font-size: 11px; font-weight: 700; background: #132038; color: #38bdf8; }
 
             @media(max-width: 900px) {
                 .sidebar { right: -260px; }
@@ -609,6 +816,9 @@ function getLayout(title, activePage, content, user, access) {
                 <li class="${activePage === 'home' ? 'active' : ''}"><a href="/">الرئيسية</a></li>
                 ${canActions ? `<li class="${activePage === 'actions' ? 'active' : ''}"><a href="/actions">الإدارة والعقوبات</a></li>` : ''}
                 ${canSuspend ? `<li class="${activePage === 'suspend' ? 'active' : ''}"><a href="/suspend">إيقاف الخدمات</a></li>` : ''}
+                ${canAlerts ? `<li class="${activePage === 'alerts' ? 'active' : ''}"><a href="/alerts">مركز الإنذارات</a></li>` : ''}
+                ${canRequests ? `<li class="${activePage === 'requests' ? 'active' : ''}"><a href="/requests">الطلبات الداخلية</a></li>` : ''}
+                ${canProfiles ? `<li class="${activePage === 'profiles' ? 'active' : ''}"><a href="/profiles">الهوية الإدارية</a></li>` : ''}
                 ${canLogs ? `<li class="${activePage === 'logs' ? 'active' : ''}"><a href="/logs">السجلات المباشرة</a></li>` : ''}
                 ${isOwner ? `<li class="${activePage === 'permissions' ? 'active' : ''}"><a href="/permissions">إعطاء صلاحيات</a></li>` : ''}
                 <li style="margin-top: 24px; background: rgba(239, 68, 68, 0.1); text-align: center;"><a href="/logout" style="color: #f87171;">تسجيل الخروج</a></li>
@@ -1003,6 +1213,273 @@ app.get('/suspend', checkAuth, requirePerm('suspend_manage', false), (req, res) 
     res.send(getLayout('إيقاف الخدمات', 'suspend', content, req.session.user, req.access));
 });
 
+app.get('/alerts', checkAuth, requirePerm('alerts_view', false), (req, res) => {
+    const isOwner = Boolean(req.access && req.access.isOwnerAdmin);
+
+    const cardsHtml = securityAlerts.length
+        ? securityAlerts.map(a => {
+            const canSuspendAccess = isOwner && a.executorId && userRoleAssignments[a.executorId];
+            const suspendBtn = canSuspendAccess
+                ? (a.suspendedAccess
+                    ? `<button class="action-btn btn-green" style="flex:0 0 auto;padding:7px 14px;font-size:12px;" onclick="toggleAlertAccess('${escapeHtml(a.id)}', 'restore')">إعادة صلاحية اللوحة للمنفذ</button>`
+                    : `<button class="action-btn btn-ban" style="flex:0 0 auto;padding:7px 14px;font-size:12px;" onclick="toggleAlertAccess('${escapeHtml(a.id)}', 'suspend')">إيقاف صلاحية الإداري مؤقتا</button>`)
+                : '';
+
+            return `
+                <div class="alert-card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:6px;">
+                        <strong style="color:#f87171;font-size:14px;">${escapeHtml(a.title)}</strong>
+                        <span class="badge-status">${escapeHtml(a.time)}</span>
+                    </div>
+                    <p style="color:#cbd5e1;font-size:12px;margin-bottom:10px;">${escapeHtml(a.description)}</p>
+                    <div style="font-size:12px;color:#94a3b8;line-height:1.8;margin-bottom:10px;">
+                        <div><strong>تفاصيل الحدث:</strong></div>
+                        <div>المنفذ: <span style="color:#e2e8f0;">${escapeHtml(a.executorName)}</span></div>
+                        <div>الحدث: <span style="color:#e2e8f0;">${escapeHtml(a.eventName)}</span></div>
+                        <div>الهدف: <span style="color:#e2e8f0;">${escapeHtml(a.targetLabel)}</span></div>
+                        <div>الوقت: <span style="color:#e2e8f0;">${escapeHtml(a.fullTime)}</span></div>
+                    </div>
+                    ${suspendBtn ? `<div class="btn-group">${suspendBtn}</div>` : ''}
+                </div>
+            `;
+        }).join('')
+        : '<p style="color:#64748b;text-align:center;padding:18px;font-size:13px;">لا توجد إنذارات مسجلة حاليا.</p>';
+
+    const content = `
+        <div class="box">
+            <h2>مركز الإنذارات التلقائية</h2>
+            <p style="color:#94a3b8;font-size:12px;margin-bottom:14px;line-height:1.7;">يراقب النظام حذف الرومات المتكرر، تعديل رتبة Management أو حذف رتبة مهمة، كثرة عمليات الحظر خلال فترة قصيرة، وفصل البوت، ويرسل التنبيه على روم التنبيهات المحدد.</p>
+            <div style="margin-bottom:14px;">
+                <button class="action-btn btn-blue" onclick="testAlert()" style="max-width:220px;">إرسال إنذار تجريبي</button>
+            </div>
+            <div>${cardsHtml}</div>
+        </div>
+        <script>
+            function testAlert() {
+                fetch('/api/alerts/test', { method: 'POST' })
+                    .then(res => res.json())
+                    .then(d => { alert(d.message); location.reload(); });
+            }
+
+            function toggleAlertAccess(alertId, mode) {
+                const msg = mode === 'suspend'
+                    ? 'تأكيد إيقاف صلاحية دخول اللوحة مؤقتا عن منفذ هذا الحدث؟'
+                    : 'تأكيد إعادة الصلاحية المسبقة لهذا الحساب؟';
+                if (!confirm(msg)) return;
+                fetch('/api/alerts/access', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ alertId, mode })
+                }).then(res => res.json()).then(d => { alert(d.message); location.reload(); });
+            }
+        </script>
+    `;
+    res.send(getLayout('مركز الإنذارات', 'alerts', content, req.session.user, req.access));
+});
+
+app.get('/requests', checkAuth, requirePerm('requests_use', false), (req, res) => {
+    const isOwner = Boolean(req.access && req.access.isOwnerAdmin);
+    const requestTypes = [
+        'طلب ترقية',
+        'طلب إجازة',
+        'طلب إضافة رتبة',
+        'طلب تغيير قسم إداري',
+        'طلب سحب صلاحية',
+        'طلب تعويض أو مكافأة',
+        'طلب اجتماع مع الإدارة'
+    ];
+
+    const typeOptions = requestTypes.map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
+
+    const cardsHtml = requestsStore.items.length
+        ? requestsStore.items.map(r => {
+            const statusColor = r.status === 'مقبول' ? '#34d399' : (r.status === 'مرفوض' ? '#f87171' : '#38bdf8');
+            const reviewControls = isOwner && r.status === 'بانتظار الرد'
+                ? `
+                    <div style="margin-top:10px;padding-top:10px;border-top:1px solid #152036;">
+                        <input type="text" id="note-${escapeHtml(r.id)}" placeholder="ملاحظة المسؤول (اختياري)..." style="margin-bottom:8px;">
+                        <div class="btn-group">
+                            <button class="action-btn btn-green" onclick="reviewRequest('${escapeHtml(r.id)}', 'مقبول')">موافقة</button>
+                            <button class="action-btn btn-ban" onclick="reviewRequest('${escapeHtml(r.id)}', 'مرفوض')">رفض</button>
+                        </div>
+                    </div>
+                `
+                : `
+                    <div style="margin-top:8px;font-size:12px;color:#94a3b8;">
+                        <div><strong>المسؤول:</strong> ${escapeHtml(r.reviewedBy || 'لم يتم البت بعد')}</div>
+                        <div><strong>ملاحظة الإدارة:</strong> ${escapeHtml(r.adminNote || 'لا توجد ملاحظة')}</div>
+                    </div>
+                `;
+
+            return `
+                <div class="req-card">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;">
+                        <strong style="color:#38bdf8;font-size:14px;">نموذج طلب داخلي - رقم الطلب #${escapeHtml(r.number)}</strong>
+                        <span style="color:${statusColor};font-weight:800;font-size:12px;">${escapeHtml(r.status)}</span>
+                    </div>
+                    <div style="font-size:12px;color:#cbd5e1;line-height:1.8;">
+                        <div><strong>نوع الطلب:</strong> ${escapeHtml(r.type)}</div>
+                        <div><strong>مقدم الطلب:</strong> ${escapeHtml(r.requesterName)} (${escapeHtml(r.requesterId)})</div>
+                        <div><strong>التاريخ:</strong> ${escapeHtml(r.createdAt)}</div>
+                        <div><strong>التفاصيل:</strong> ${escapeHtml(r.details)}</div>
+                    </div>
+                    ${reviewControls}
+                </div>
+            `;
+        }).join('')
+        : '<p style="color:#64748b;text-align:center;padding:18px;font-size:13px;">لا توجد طلبات داخلية حاليا.</p>';
+
+    const content = `
+        <div class="box" style="margin-bottom: 18px;">
+            <h2>إنشاء طلب داخلي</h2>
+            <select id="reqType">${typeOptions}</select>
+            <textarea id="reqDetails" placeholder="اكتب تفاصيل الطلب والسبب هنا..."></textarea>
+            <button class="action-btn btn-blue" onclick="submitInternalRequest()" style="width:100%;">إرسال الطلب</button>
+        </div>
+
+        <div class="box" style="margin-bottom: 0;">
+            <h2>سجل الطلبات الداخلية</h2>
+            <div>${cardsHtml}</div>
+        </div>
+
+        <script>
+            function submitInternalRequest() {
+                const type = document.getElementById('reqType').value;
+                const details = document.getElementById('reqDetails').value.trim();
+                if (!details) return alert('الرجاء كتابة تفاصيل الطلب');
+                fetch('/api/requests/create', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ type, details })
+                }).then(res => res.json()).then(d => {
+                    alert(d.message);
+                    location.reload();
+                });
+            }
+
+            function reviewRequest(id, status) {
+                const noteEl = document.getElementById('note-' + id);
+                const adminNote = noteEl ? noteEl.value.trim() : '';
+                fetch('/api/requests/review', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ id, status, adminNote })
+                }).then(res => res.json()).then(d => {
+                    alert(d.message);
+                    location.reload();
+                });
+            }
+        </script>
+    `;
+    res.send(getLayout('الطلبات الداخلية', 'requests', content, req.session.user, req.access));
+});
+
+app.get('/profiles', checkAuth, requirePerm('profiles_view', false), (req, res) => {
+    const isOwner = Boolean(req.access && req.access.isOwnerAdmin);
+    const allProfiles = Object.values(staffProfiles);
+
+    const profileCards = allProfiles.length
+        ? allProfiles.map(p => {
+            const initials = escapeHtml((p.username || 'A').slice(0, 2).toUpperCase());
+            const avatarHtml = p.avatar
+                ? `<img src="${escapeHtml(p.avatar)}" alt="${escapeHtml(p.username)}" class="profile-avatar">`
+                : `<div class="profile-avatar">${initials}</div>`;
+            const honorsText = (p.honors && p.honors.length) ? p.honors.map(escapeHtml).join(' ، ') : 'لا توجد تكريمات مسجلة';
+            const notesText = (p.notes && p.notes.length) ? p.notes.map(escapeHtml).join(' | ') : 'لا توجد ملاحظات';
+            const historyText = (p.history && p.history.length) ? p.history.map(escapeHtml).join(' / ') : 'لا يوجد سجل ترقيات أو تنقلات';
+
+            return `
+                <div class="profile-card">
+                    <div class="profile-head">
+                        ${avatarHtml}
+                        <div>
+                            <div style="font-weight:800;color:#f8fafc;font-size:14px;">${escapeHtml(p.username)}</div>
+                            <div style="font-size:11px;color:#94a3b8;">القسم: <span style="color:#38bdf8;">${escapeHtml(p.department || 'الإدارة العامة')}</span> | انضم: ${escapeHtml(p.joinedAt || '-')}</div>
+                        </div>
+                    </div>
+                    <div class="mini-stats">
+                        <div class="mini-stat">
+                            <div class="num">${Number(p.actionsCount) || 0}</div>
+                            <div class="txt">عملية إدارية</div>
+                        </div>
+                        <div class="mini-stat">
+                            <div class="num">${Number(p.ticketsClosed) || 0}</div>
+                            <div class="txt">تذكرة معالجة</div>
+                        </div>
+                        <div class="mini-stat">
+                            <div class="num">${escapeHtml(String(p.rating || 5))}/5</div>
+                            <div class="txt">التقييم</div>
+                        </div>
+                    </div>
+                    <div style="font-size:12px;color:#cbd5e1;line-height:1.8;">
+                        <div><strong>الإنجازات والتكريمات:</strong> ${honorsText}</div>
+                        <div><strong>ملاحظات الإدارة:</strong> ${notesText}</div>
+                        <div><strong>الترقيات والتنقلات:</strong> ${historyText}</div>
+                    </div>
+                </div>
+            `;
+        }).join('')
+        : '<p style="color:#64748b;text-align:center;padding:18px;font-size:13px;">لا توجد ملفات إدارية مسجلة حاليا.</p>';
+
+    const ownerEditorBox = isOwner
+        ? `
+            <div class="box" style="margin-bottom: 18px;">
+                <h2>تحديث ملف إداري وتوثيق التقييم والترقيات</h2>
+                <input type="text" id="profUserId" placeholder="آيدي الإداري في الديسكورد...">
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;">
+                    <input type="text" id="profDept" placeholder="القسم الإداري (مثال: الرقابة، الإدارة)...">
+                    <input type="number" id="profRating" min="1" max="5" placeholder="التقييم من 1 إلى 5...">
+                    <input type="number" id="profTickets" min="0" placeholder="عدد التذاكر المعالجة...">
+                </div>
+                <input type="text" id="profHonor" placeholder="إضافة تكريم أو إنجاز جديد...">
+                <input type="text" id="profNote" placeholder="إضافة ملاحظة إدارية...">
+                <input type="text" id="profHistory" placeholder="توثيق ترقية أو نقل بين الأقسام...">
+                <button class="action-btn btn-blue" onclick="saveStaffProfile()" style="width:100%;">حفظ التحديثات في الملف</button>
+            </div>
+        `
+        : '';
+
+    const content = `
+        ${ownerEditorBox}
+        <div class="box" style="margin-bottom: 0;">
+            <h2>ملفات الهوية الإدارية</h2>
+            <div class="profile-grid">${profileCards}</div>
+        </div>
+        <script>
+            function saveStaffProfile() {
+                const userId = document.getElementById('profUserId').value.trim();
+                if (!userId) return alert('أدخل آيدي الإداري');
+                const department = document.getElementById('profDept').value.trim();
+                const ratingRaw = document.getElementById('profRating').value.trim();
+                const ticketsRaw = document.getElementById('profTickets').value.trim();
+                const honor = document.getElementById('profHonor').value.trim();
+                const note = document.getElementById('profNote').value.trim();
+                const historyItem = document.getElementById('profHistory').value.trim();
+
+                const payload = {
+                    userId,
+                    department,
+                    rating: ratingRaw ? Number(ratingRaw) : undefined,
+                    ticketsClosed: ticketsRaw !== '' ? Number(ticketsRaw) : undefined,
+                    honor,
+                    note,
+                    historyItem
+                };
+
+                fetch('/api/profiles/update', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                }).then(res => res.json()).then(d => {
+                    alert(d.message);
+                    location.reload();
+                });
+            }
+        </script>
+    `;
+    res.send(getLayout('الهوية الإدارية', 'profiles', content, req.session.user, req.access));
+});
+
 app.get('/logs', checkAuth, requirePerm('logs_view', false), (req, res) => {
     const allItems = liveLogs.map((l) =>
         `<li data-cat="${escapeHtml(l.category.toLowerCase())}" data-text="${escapeHtml((l.type + ' ' + l.message).toLowerCase())}"><span><strong>[${escapeHtml(l.category)}]</strong> ${escapeHtml(l.message)}</span> <span class="time">${escapeHtml(l.time)}</span></li>`
@@ -1213,6 +1690,149 @@ app.get('/permissions', checkAuth, (req, res) => {
     res.send(getLayout('إعطاء صلاحيات', 'permissions', content, req.session.user, req.access));
 });
 
+app.post('/api/alerts/test', checkAuth, requirePerm('alerts_view', true), async (req, res) => {
+    const actor = req.session.user ? `${req.session.user.username} (${req.session.user.id})` : 'مشرف';
+    await createSecurityAlert({
+        title: 'اختبار مركز الإنذارات',
+        description: 'تم إرسال تنبيه اختباري للتحقق من وصول الرسائل للروم واللوحة.',
+        executorName: actor,
+        executorId: req.session.user ? req.session.user.id : '',
+        eventName: 'اختبار نظام الإنذارات',
+        targetLabel: 'TOX Panel',
+        sendDiscord: true
+    });
+    res.json({ message: 'تم إرسال الإنذار التجريبي بنجاح.' });
+});
+
+app.post('/api/alerts/access', checkAuth, rateLimit(20, 60000), async (req, res) => {
+    if (!req.access || !req.access.isOwnerAdmin) {
+        return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
+    }
+    const { alertId, mode } = req.body;
+    const item = securityAlerts.find(a => a.id === alertId);
+    if (!item || !item.executorId) {
+        return res.status(404).json({ message: 'الإنذار أو حساب المنفذ غير متوفر.' });
+    }
+
+    if (mode === 'suspend') {
+        const currentRole = userRoleAssignments[item.executorId];
+        if (!currentRole) {
+            return res.status(400).json({ message: 'هذا الحساب ليس لديه صلاحية مخصصة موقوفة.' });
+        }
+        item.suspendedRoleId = currentRole;
+        item.suspendedAccess = true;
+        delete userRoleAssignments[item.executorId];
+        savePermissionsStore();
+        saveAlertsStore();
+        addLog('ALERT_ACCESS', `إيقاف صلاحية اللوحة مؤقتا عن ${item.executorId} بواسطة ${req.session.user.username}`, 'AUTH');
+        return res.json({ message: 'تم إيقاف صلاحية دخول اللوحة مؤقتا عن هذا الحساب.' });
+    }
+
+    if (mode === 'restore' && item.suspendedRoleId && customRoles[item.suspendedRoleId]) {
+        userRoleAssignments[item.executorId] = item.suspendedRoleId;
+        item.suspendedAccess = false;
+        delete item.suspendedRoleId;
+        savePermissionsStore();
+        saveAlertsStore();
+        addLog('ALERT_ACCESS', `إعادة صلاحية اللوحة إلى ${item.executorId} بواسطة ${req.session.user.username}`, 'AUTH');
+        return res.json({ message: 'تمت إعادة الصلاحية للحساب بنجاح.' });
+    }
+
+    return res.status(400).json({ message: 'تعذر تحديث صلاحية الحساب.' });
+});
+
+app.post('/api/requests/create', checkAuth, rateLimit(20, 60000), requirePerm('requests_use', true), (req, res) => {
+    const { type, details } = req.body;
+    const cleanType = String(type || '').trim();
+    const cleanDetails = String(details || '').trim();
+    if (!cleanType || !cleanDetails) {
+        return res.status(400).json({ message: 'اختر نوع الطلب واكتب التفاصيل.' });
+    }
+
+    requestsStore.counter = (Number(requestsStore.counter) || 1000) + 1;
+    const newItem = {
+        id: `REQ-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        number: requestsStore.counter,
+        type: cleanType.slice(0, 60),
+        details: cleanDetails.slice(0, 1500),
+        requesterName: req.session.user.username,
+        requesterId: req.session.user.id,
+        createdAt: new Date().toLocaleString('ar-SA'),
+        status: 'بانتظار الرد',
+        reviewedBy: '',
+        adminNote: ''
+    };
+
+    requestsStore.items.unshift(newItem);
+    saveRequestsStore();
+    addLog('REQUEST', `رفع ${newItem.type} #${newItem.number} بواسطة ${newItem.requesterName}`, 'ACTIONS');
+    res.json({ message: `تم رفع الطلب بنجاح برقم #${newItem.number}.` });
+});
+
+app.post('/api/requests/review', checkAuth, rateLimit(25, 60000), (req, res) => {
+    if (!req.access || !req.access.isOwnerAdmin) {
+        return res.status(403).json({ message: 'مراجعة الطلبات متاحة للمسؤول الأساسي فقط.' });
+    }
+    const { id, status, adminNote } = req.body;
+    const item = requestsStore.items.find(r => r.id === id);
+    if (!item) {
+        return res.status(404).json({ message: 'الطلب غير موجود.' });
+    }
+    if (status !== 'مقبول' && status !== 'مرفوض') {
+        return res.status(400).json({ message: 'حالة القرار غير صحيحة.' });
+    }
+
+    item.status = status;
+    item.reviewedBy = `${req.session.user.username} (${req.session.user.id})`;
+    item.adminNote = String(adminNote || '').trim().slice(0, 500);
+    saveRequestsStore();
+
+    addLog('REQUEST_REVIEW', `${status} الطلب #${item.number} بواسطة ${req.session.user.username}`, 'ACTIONS');
+    res.json({ message: `تم تحديث حالة الطلب #${item.number} إلى (${status}).` });
+});
+
+app.post('/api/profiles/update', checkAuth, rateLimit(25, 60000), (req, res) => {
+    if (!req.access || !req.access.isOwnerAdmin) {
+        return res.status(403).json({ message: 'تعديل ملفات الهوية الإدارية متاح للمسؤول الأساسي فقط.' });
+    }
+    const { userId, department, rating, ticketsClosed, honor, note, historyItem } = req.body;
+    const cleanId = String(userId || '').trim();
+    if (!cleanId) {
+        return res.status(400).json({ message: 'آيدي الإداري مطلوب.' });
+    }
+
+    const profile = ensureStaffProfile(cleanId);
+    if (!profile) {
+        return res.status(400).json({ message: 'تعذر فتح الملف الإداري.' });
+    }
+
+    if (department && String(department).trim()) {
+        profile.department = String(department).trim().slice(0, 50);
+    }
+    if (Number.isFinite(rating) && rating >= 1 && rating <= 5) {
+        profile.rating = rating;
+    }
+    if (Number.isFinite(ticketsClosed) && ticketsClosed >= 0) {
+        profile.ticketsClosed = Math.floor(ticketsClosed);
+    }
+    if (honor && String(honor).trim()) {
+        profile.honors.unshift(String(honor).trim().slice(0, 120));
+        profile.honors = profile.honors.slice(0, 20);
+    }
+    if (note && String(note).trim()) {
+        profile.notes.unshift(String(note).trim().slice(0, 180));
+        profile.notes = profile.notes.slice(0, 20);
+    }
+    if (historyItem && String(historyItem).trim()) {
+        profile.history.unshift(`${String(historyItem).trim().slice(0, 140)} (${new Date().toLocaleDateString('ar-SA')})`);
+        profile.history = profile.history.slice(0, 25);
+    }
+
+    saveProfilesStore();
+    addLog('PROFILE_UPDATE', `تحديث الهوية الإدارية للآيدي ${cleanId} بواسطة ${req.session.user.username}`, 'ACTIONS');
+    res.json({ message: 'تم حفظ التحديثات في الملف الإداري بنجاح.' });
+});
+
 app.post('/api/permissions/role/create', checkAuth, rateLimit(20, 60000), (req, res) => {
     if (!req.access || !req.access.isOwnerAdmin) {
         return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
@@ -1229,6 +1849,7 @@ app.post('/api/permissions/role/create', checkAuth, rateLimit(20, 60000), (req, 
     };
     savePermissionsStore();
 
+    recordStaffAction(req.session.user);
     addLog('PERM_ROLE', `إنشاء صلاحية [${customRoles[roleId].name}] بواسطة ${req.session.user.username}`, 'AUTH');
     res.json({ message: `تم إنشاء الصلاحية [${customRoles[roleId].name}] بنجاح.` });
 });
@@ -1251,6 +1872,7 @@ app.post('/api/permissions/role/delete', checkAuth, rateLimit(20, 60000), (req, 
     });
     savePermissionsStore();
 
+    recordStaffAction(req.session.user);
     addLog('PERM_ROLE', `حذف الصلاحية [${deletedName}] بواسطة ${req.session.user.username}`, 'AUTH');
     res.json({ message: 'تم حذف الصلاحية بنجاح.' });
 });
@@ -1268,6 +1890,7 @@ app.post('/api/permissions/user/assign', checkAuth, rateLimit(25, 60000), (req, 
     userRoleAssignments[cleanId] = roleId;
     savePermissionsStore();
 
+    recordStaffAction(req.session.user);
     addLog('PERM_USER', `منح صلاحية [${customRoles[roleId].name}] للآيدي ${cleanId} بواسطة ${req.session.user.username}`, 'AUTH');
     res.json({ message: `تم منح صلاحية ${customRoles[roleId].name} للآيدي ${cleanId}.` });
 });
@@ -1285,6 +1908,7 @@ app.post('/api/permissions/user/revoke', checkAuth, rateLimit(25, 60000), (req, 
     delete userRoleAssignments[cleanId];
     savePermissionsStore();
 
+    recordStaffAction(req.session.user);
     addLog('PERM_USER', `سحب الصلاحية المخصصة عن الآيدي ${cleanId} بواسطة ${req.session.user.username}`, 'AUTH');
     res.json({ message: 'تم سحب الصلاحية بنجاح.' });
 });
@@ -1372,6 +1996,7 @@ app.post('/api/action', checkAuth, rateLimit(30, 60000), async (req, res) => {
             return res.status(400).json({ message: 'نوع إجراء غير معروف.' });
         }
 
+        recordStaffAction(req.session.user);
         res.json({ message: 'تم التنفيذ بنجاح.' });
     } catch (e) {
         res.status(500).json({ message: 'فشل التنفيذ، تأكد من صلاحيات البوت.' });
@@ -1390,10 +2015,12 @@ app.post('/api/role', checkAuth, rateLimit(30, 60000), requirePerm('roles_manage
         if (action === 'add') {
             await member.roles.add(role);
             addLog('ROLE', `إعطاء رتبة [${role.name}] لـ ${member.user.tag}`, 'ROLES');
+            recordStaffAction(req.session.user);
             res.json({ message: `تم إعطاء رتبة ${role.name} بنجاح.` });
         } else {
             await member.roles.remove(role);
             addLog('ROLE', `إزالة رتبة [${role.name}] من ${member.user.tag}`, 'ROLES');
+            recordStaffAction(req.session.user);
             res.json({ message: `تم إزالة رتبة ${role.name} بنجاح.` });
         }
     } catch (e) {
@@ -1412,6 +2039,7 @@ app.post('/api/unban', checkAuth, rateLimit(25, 60000), requirePerm('ban_manage'
 
         await guild.members.unban(userId);
         addLog('UNBAN', `فك الباند عن ${banInfo.user ? banInfo.user.tag : userId}`, 'ACTIONS');
+        recordStaffAction(req.session.user);
         res.json({ message: 'تم فك الباند بنجاح.' });
     } catch (e) {
         res.status(500).json({ message: 'فشل فك الباند، تأكد من صلاحيات البوت.' });
@@ -1428,6 +2056,7 @@ app.post('/api/nickname', checkAuth, rateLimit(30, 60000), requirePerm('nickname
         const newNick = nickname ? nickname.slice(0, 32) : null;
         await member.setNickname(newNick);
         addLog('NICKNAME', `تعديل اسم ${member.user.tag} إلى: ${newNick || 'الاسم الأصلي'}`, 'ACTIONS');
+        recordStaffAction(req.session.user);
         res.json({ message: 'تم تحديث الاسم بنجاح.' });
     } catch (e) {
         res.status(500).json({ message: 'فشل تعديل الاسم، تأكد من صلاحيات البوت وترتيب رتبته.' });
@@ -1447,6 +2076,8 @@ app.post('/api/channel/lock', checkAuth, rateLimit(25, 60000), requirePerm('chan
         await channel.permissionOverwrites.edit(guild.roles.everyone, {
             SendMessages: allowSend
         });
+
+        recordStaffAction(req.session.user);
 
         if (mode === 'unlock') {
             addLog('UNLOCK', `فتح الروم #${channel.name} (${channel.id})`, 'ACTIONS');
@@ -1473,6 +2104,7 @@ app.post('/api/channel/create', checkAuth, rateLimit(15, 60000), requirePerm('ch
         });
 
         addLog('CHANNEL_CREATE', `إنشاء روم ${created.name} (${created.id})`, 'ACTIONS');
+        recordStaffAction(req.session.user);
         res.json({ message: `تم إنشاء الروم ${created.name} بنجاح.` });
     } catch (e) {
         res.status(500).json({ message: 'فشل إنشاء الروم، تأكد من صلاحيات البوت.' });
@@ -1494,6 +2126,7 @@ app.post('/api/channel/message', checkAuth, rateLimit(25, 60000), requirePerm('m
 
         await channel.send(message);
         addLog('CHANNEL_MSG', `إرسال رسالة إلى #${channel.name} (${channel.id})`, 'ACTIONS');
+        recordStaffAction(req.session.user);
         res.json({ message: 'تم إرسال الرسالة إلى الروم بنجاح.' });
     } catch (e) {
         res.status(500).json({ message: 'فشل إرسال الرسالة إلى الروم.' });
@@ -1514,6 +2147,7 @@ app.post('/api/dm', checkAuth, rateLimit(25, 60000), requirePerm('messages_send'
 
         await user.send(`رسالة إدارية:\n\n${message}`);
         addLog('DM', `إرسال رسالة خاصة إلى ${user.tag} (${user.id})`, 'ACTIONS');
+        recordStaffAction(req.session.user);
         res.json({ message: 'تم إرسال الرسالة الخاصة بنجاح.' });
     } catch (e) {
         res.status(500).json({ message: 'تعذر إرسال الرسالة، قد يكون الخاص مغلقاً لدى العضو.' });
@@ -1534,6 +2168,7 @@ app.post('/api/suspend', checkAuth, rateLimit(25, 60000), requirePerm('suspend_m
             } catch (err) {}
 
             addLog('UNSUSPEND', `فك إيقاف الخدمات عن ${member.user.tag} - السبب: ${reason}`, 'ACTIONS');
+            recordStaffAction(req.session.user);
             return res.json({ message: 'تم فك إيقاف الخدمات بنجاح.' });
         }
 
@@ -1546,6 +2181,7 @@ app.post('/api/suspend', checkAuth, rateLimit(25, 60000), requirePerm('suspend_m
         } catch (err) {}
 
         addLog('SUSPEND', `إيقاف خدمات العضو ${member.user.tag} - السبب: ${reason}`, 'ACTIONS');
+        recordStaffAction(req.session.user);
         res.json({ message: 'تم إيقاف خدمات العضو بنجاح وسحب رتبه.' });
     } catch (e) {
         res.status(500).json({ message: 'تعذر إتمام إيقاف الخدمات، تأكد أن رتبة البوت أعلى من رتبة إيقاف الخدمات وبقية الرتب.' });
@@ -1574,6 +2210,7 @@ app.post('/api/broadcast', checkAuth, rateLimit(5, 60000), requirePerm('messages
             }
         }
         addLog('BROADCAST', `إرسال رسالة لـ ${successCount} عضو (فشل: ${failedCount})`, 'ACTIONS');
+        recordStaffAction(req.session.user);
         res.json({ message: `تم الإرسال إلى ${successCount} عضو (تعذر الإرسال لـ ${failedCount}).` });
     } catch (e) {
         res.status(500).json({ message: 'حدث خطأ أثناء الإرسال الجماعي.' });
@@ -1611,9 +2248,110 @@ client.on('guildBanAdd', async (ban) => {
         }
 
         await sendBanWarning(guild, ban.user, reason, executorLabel);
+
+        const now = Date.now();
+        banSpikeTracker.push({ time: now, executor: executorLabel });
+        while (banSpikeTracker.length && now - banSpikeTracker[0].time > 60000) {
+            banSpikeTracker.shift();
+        }
+        if (banSpikeTracker.length >= 5) {
+            banSpikeTracker.length = 0;
+            await createSecurityAlert({
+                title: 'كثرة عمليات الحظر خلال وقت قصير',
+                description: 'تم رصد 5 عمليات حظر أو أكثر خلال دقيقة واحدة.',
+                executorName: executorLabel,
+                eventName: 'حظر جماعي أو متكرر',
+                targetLabel: ban.user ? `${ban.user.tag} (${ban.user.id})` : 'أعضاء متعددون',
+                sendDiscord: true
+            });
+        }
     } catch (err) {
         console.error('guildBanAdd warning error:', err.message);
     }
+});
+
+client.on('channelDelete', async (channel) => {
+    try {
+        const guild = channel.guild;
+        const actor = await fetchRecentAuditExecutor(guild, AuditLogEvent.ChannelDelete, channel.id);
+        const now = Date.now();
+        channelDeleteTracker.push({ time: now, executor: actor.name || 'غير محدد' });
+        while (channelDeleteTracker.length && now - channelDeleteTracker[0].time > 60000) {
+            channelDeleteTracker.shift();
+        }
+        if (channelDeleteTracker.length >= 5) {
+            channelDeleteTracker.length = 0;
+            await createSecurityAlert({
+                title: 'حذف رومات متكرر',
+                description: 'تم رصد حذف 5 رومات أو أكثر خلال دقيقة واحدة.',
+                executorName: actor.name || 'غير محدد',
+                executorId: actor.id || '',
+                eventName: 'حذف رومات',
+                targetLabel: `#${channel.name || channel.id}`,
+                sendDiscord: true
+            });
+        }
+    } catch (err) {
+        console.error('channelDelete alert error:', err.message);
+    }
+});
+
+client.on('roleUpdate', async (oldRole, newRole) => {
+    try {
+        const isManagementRole =
+            newRole.id === REQUIRED_ROLE_ID ||
+            newRole.name.toLowerCase() === REQUIRED_ROLE_NAME.toLowerCase();
+        if (!isManagementRole) return;
+        if (oldRole.permissions.bitfield === newRole.permissions.bitfield) return;
+
+        const actor = await fetchRecentAuditExecutor(newRole.guild, AuditLogEvent.RoleUpdate, newRole.id);
+        await createSecurityAlert({
+            title: 'تغيير صلاحيات رتبة حساسة',
+            description: 'تم رصد تعديل على صلاحيات رتبة Management.',
+            executorName: actor.name || 'غير محدد',
+            executorId: actor.id || '',
+            eventName: 'تعديل صلاحيات رتبة',
+            targetLabel: newRole.name,
+            sendDiscord: true
+        });
+    } catch (err) {
+        console.error('roleUpdate alert error:', err.message);
+    }
+});
+
+client.on('roleDelete', async (role) => {
+    try {
+        const isImportantRole =
+            role.id === REQUIRED_ROLE_ID ||
+            role.id === SUSPEND_ROLE_ID ||
+            role.permissions.has('Administrator') ||
+            ['admin', 'management', 'مشرف'].some(k => role.name.toLowerCase().includes(k));
+        if (!isImportantRole) return;
+
+        const actor = await fetchRecentAuditExecutor(role.guild, AuditLogEvent.RoleDelete, role.id);
+        await createSecurityAlert({
+            title: 'حذف رتبة مهمة',
+            description: 'تم رصد حذف رتبة ذات أهمية في السيرفر.',
+            executorName: actor.name || 'غير محدد',
+            executorId: actor.id || '',
+            eventName: 'حذف رتبة',
+            targetLabel: `${role.name} (${role.id})`,
+            sendDiscord: true
+        });
+    } catch (err) {
+        console.error('roleDelete alert error:', err.message);
+    }
+});
+
+client.on('shardDisconnect', (event, shardId) => {
+    createSecurityAlert({
+        title: 'انقطاع اتصال البوت',
+        description: `فصل البوت عن الديسكورد (Shard ${shardId}).`,
+        executorName: 'النظام',
+        eventName: 'فصل البوت',
+        targetLabel: client.user ? client.user.tag : 'TOX Shield',
+        sendDiscord: false
+    });
 });
 
 client.on('guildMemberUpdate', (oldM, newM) => {
