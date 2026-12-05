@@ -23,6 +23,7 @@ const LOGS_FILE = path.join(DATA_DIR, 'logs-data.json');
 const ALERTS_FILE = path.join(DATA_DIR, 'alerts-data.json');
 const REQUESTS_FILE = path.join(DATA_DIR, 'requests-data.json');
 const PROFILES_FILE = path.join(DATA_DIR, 'profiles-data.json');
+const ATTENDANCE_FILE = path.join(DATA_DIR, 'attendance-data.json');
 const ALERT_CHANNEL_ID = '1572146302039367741';
 const STORAGE_CHANNEL_ID = process.env.STORAGE_CHANNEL_ID || '';
 const STORAGE_CHANNEL_NAME = 'tox-panel-storage';
@@ -154,6 +155,34 @@ function saveProfilesStore() {
     } catch (err) {
         console.error('Failed saving profiles store:', err.message);
     }
+}
+
+function loadAttendanceStore() {
+    try {
+        if (!fs.existsSync(ATTENDANCE_FILE)) return [];
+        const parsed = JSON.parse(fs.readFileSync(ATTENDANCE_FILE, 'utf8'));
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (err) {
+        console.error('Failed loading attendance store:', err.message);
+        return [];
+    }
+}
+
+const attendanceRecords = loadAttendanceStore();
+
+function saveAttendanceStore() {
+    try {
+        writeJsonAtomic(ATTENDANCE_FILE, attendanceRecords.slice(0, 1000));
+    } catch (err) {
+        console.error('Failed saving attendance store:', err.message);
+    }
+}
+
+function formatDurationMs(ms) {
+    const totalMinutes = Math.max(0, Math.floor(ms / 60000));
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
 }
 
 function ensureStaffProfile(userId, username = '', avatar = '') {
@@ -348,7 +377,8 @@ const PERMISSION_KEYS = [
     { key: 'requests_use', label: 'رفع طلب داخلي' },
     { key: 'profiles_view', label: 'عرض الهوية الإدارية' },
     { key: 'profiles_manage', label: 'تعديل ملفات الهوية الإدارية' },
-    { key: 'permissions_manage', label: 'دخول قسم إعطاء الصلاحيات وإدارتها' }
+    { key: 'permissions_manage', label: 'دخول قسم إعطاء الصلاحيات وإدارتها' },
+    { key: 'attendance_use', label: 'تسجيل الحضور والانصراف' }
 ];
 
 const ALL_PERMS = PERMISSION_KEYS.reduce((acc, p) => {
@@ -375,7 +405,8 @@ const DEFAULT_CUSTOM_ROLES = {
             requests_use: true,
             profiles_view: true,
             profiles_manage: false,
-            permissions_manage: false
+            permissions_manage: false,
+            attendance_use: true
         }
     }
 };
@@ -1002,6 +1033,7 @@ function getLayout(title, activePage, content, user, access) {
     const isOwner = Boolean(access && access.isOwnerAdmin);
     const canProfiles = hasPerm(access, 'profiles_view');
     const canPermissions = hasPerm(access, 'permissions_manage');
+    const canAttendance = hasPerm(access, 'attendance_use');
 
     return `
     <!DOCTYPE html>
@@ -1373,6 +1405,7 @@ function getLayout(title, activePage, content, user, access) {
                 ${canRequests ? `<li class="${activePage === 'requests' ? 'active' : ''}"><a href="/requests">إنشاء طلب</a></li>` : ''}
                 ${isOwner ? `<li class="${activePage === 'requests-log' ? 'active' : ''}"><a href="/requests-log">سجل الطلبات</a></li>` : ''}
                 ${canProfiles ? `<li class="${activePage === 'profiles' ? 'active' : ''}"><a href="/profiles">الهوية الإدارية</a></li>` : ''}
+                ${canAttendance ? `<li class="${activePage === 'attendance' ? 'active' : ''}"><a href="/attendance">الحضور والانصراف</a></li>` : ''}
                 ${canLogs ? `<li class="${activePage === 'logs' ? 'active' : ''}"><a href="/logs">السجلات المباشرة</a></li>` : ''}
                 ${canPermissions ? `<li class="${activePage === 'permissions' ? 'active' : ''}"><a href="/permissions">إعطاء صلاحيات</a></li>` : ''}
                 <li style="margin-top: 22px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.18); text-align: center;"><a href="/logout" style="color: #f87171;">تسجيل الخروج</a></li>
@@ -2361,6 +2394,349 @@ app.get('/permissions', checkAuth, (req, res) => {
         </script>
     `;
     res.send(getLayout('إعطاء صلاحيات', 'permissions', content, req.session.user, req.access));
+});
+
+app.get('/attendance', checkAuth, requirePerm('attendance_use', false), (req, res) => {
+    const isOwner = Boolean(req.access && req.access.isOwnerAdmin);
+    const currentUser = req.session.user;
+    const myProfile = staffProfiles[currentUser.id] || {};
+    const myDept = myProfile.department || 'الإدارة العامة';
+
+    const period = req.query.period === 'week' ? 'week' : (req.query.period === 'all' ? 'all' : 'month');
+    const fromDate = String(req.query.from || '').trim();
+    const toDate = String(req.query.to || '').trim();
+    const searchQ = String(req.query.q || '').trim().toLowerCase();
+
+    const now = new Date();
+
+    let startRange = new Date(now.getFullYear(), now.getMonth(), 1);
+    if (period === 'week') {
+        startRange = new Date(now);
+        startRange.setDate(now.getDate() - 6);
+        startRange.setHours(0, 0, 0, 0);
+    } else if (period === 'all') {
+        startRange = new Date(2020, 0, 1);
+    }
+
+    const baseRecords = isOwner
+        ? attendanceRecords
+        : attendanceRecords.filter(r => r.userId === currentUser.id);
+
+    const filteredRecords = baseRecords.filter(r => {
+        if (fromDate && r.dateKey < fromDate) return false;
+        if (toDate && r.dateKey > toDate) return false;
+        if (!fromDate && !toDate && period !== 'all') {
+            if (new Date(r.checkInTs) < startRange) return false;
+        }
+        if (searchQ) {
+            const hay = `${r.username} ${r.userId} ${r.department || ''}`.toLowerCase();
+            if (!hay.includes(searchQ)) return false;
+        }
+        return true;
+    });
+
+    const myActiveShift = attendanceRecords.find(r => r.userId === currentUser.id && !r.checkOutTs);
+    const activeShiftsAll = attendanceRecords.filter(r => !r.checkOutTs);
+
+    const myFiltered = filteredRecords.filter(r => isOwner ? true : r.userId === currentUser.id);
+    const uniquePresentDays = new Set(myFiltered.map(r => r.dateKey)).size;
+    const totalMs = myFiltered.reduce((sum, r) => {
+        const end = r.checkOutTs ? r.checkOutTs : Date.now();
+        return sum + Math.max(0, end - r.checkInTs);
+    }, 0);
+
+    const totalPeriodDays = period === 'week' ? 7 : now.getDate();
+    const absentDays = period === 'all' ? 0 : Math.max(0, totalPeriodDays - uniquePresentDays);
+
+    const initials = escapeHtml((currentUser.username || 'A').slice(0, 2).toUpperCase());
+    const avatarUrl = currentUser.avatar
+        ? `https://cdn.discordapp.com/avatars/${currentUser.id}/${currentUser.avatar}.png?size=128`
+        : '';
+    const avatarHtml = avatarUrl
+        ? `<img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(currentUser.username)}" style="width:58px;height:58px;border-radius:50%;object-fit:cover;border:2px solid #38bdf8;">`
+        : `<div style="width:58px;height:58px;border-radius:50%;background:rgba(56,189,248,0.14);border:2px solid #38bdf8;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:18px;color:#38bdf8;">${initials}</div>`;
+
+    const trendDays = [];
+    for (let i = 6; i >= 0; i--) {
+        const d = new Date(now);
+        d.setDate(now.getDate() - i);
+        const key = d.toISOString().slice(0, 10);
+        const dayHours = filteredRecords
+            .filter(r => r.dateKey === key)
+            .reduce((s, r) => s + Math.max(0, (r.checkOutTs || Date.now()) - r.checkInTs) / 3600000, 0);
+        trendDays.push({ label: key.slice(5), hours: Math.min(12, Math.round(dayHours * 10) / 10) });
+    }
+    const maxTrend = Math.max(4, ...trendDays.map(t => t.hours));
+    const svgPoints = trendDays.map((t, idx) => {
+        const x = 20 + idx * 46;
+        const y = 85 - Math.round((t.hours / maxTrend) * 65);
+        return `${x},${y}`;
+    }).join(' ');
+    const svgDots = trendDays.map((t, idx) => {
+        const x = 20 + idx * 46;
+        const y = 85 - Math.round((t.hours / maxTrend) * 65);
+        return `<circle cx="${x}" cy="${y}" r="3.5" fill="#38bdf8" /><text x="${x}" y="103" text-anchor="middle" fill="#94a3b8" font-size="9">${escapeHtml(t.label)}</text>`;
+    }).join('');
+
+    const activeBannerHtml = isOwner
+        ? `
+            <div class="box" style="margin-bottom:18px;">
+                <h2>الإداريون الحاضرون حاليا (${activeShiftsAll.length})</h2>
+                ${activeShiftsAll.length
+                    ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;">
+                        ${activeShiftsAll.map(s => `
+                            <div style="background:rgba(7,11,22,0.9);border:1px solid rgba(52,211,153,0.28);padding:12px 14px;border-radius:11px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                                <div>
+                                    <div style="font-weight:800;color:#f8fafc;font-size:13px;">${escapeHtml(s.username)}</div>
+                                    <div style="font-size:11px;color:#94a3b8;">بدأ: ${escapeHtml(s.checkInTime)}</div>
+                                </div>
+                                <span style="padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;background:rgba(16,185,129,0.14);color:#34d399;border:1px solid rgba(16,185,129,0.3);">حاضر الآن</span>
+                            </div>
+                        `).join('')}
+                    </div>`
+                    : '<p style="color:#64748b;font-size:13px;">لا يوجد إداريون مسجلون كحاضرين في هذه اللحظة.</p>'}
+            </div>
+        `
+        : '';
+
+    const staffSummaryMap = {};
+    if (isOwner) {
+        filteredRecords.forEach(r => {
+            if (!staffSummaryMap[r.userId]) {
+                staffSummaryMap[r.userId] = { username: r.username, days: new Set(), ms: 0, active: false };
+            }
+            staffSummaryMap[r.userId].days.add(r.dateKey);
+            staffSummaryMap[r.userId].ms += Math.max(0, (r.checkOutTs || Date.now()) - r.checkInTs);
+            if (!r.checkOutTs) staffSummaryMap[r.userId].active = true;
+        });
+    }
+
+    const summaryTableHtml = isOwner
+        ? `
+            <div class="box" style="margin-bottom:18px;">
+                <h2>ملخص ساعات العمل والغياب للإدارة</h2>
+                <div class="table-wrap">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>الإداري</th>
+                                <th>الحالة الآن</th>
+                                <th>أيام الحضور</th>
+                                <th>أيام الغياب</th>
+                                <th>مجموع الساعات</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${Object.keys(staffSummaryMap).length
+                                ? Object.entries(staffSummaryMap).map(([uid, st]) => {
+                                    const empAbsent = period === 'all' ? 0 : Math.max(0, totalPeriodDays - st.days.size);
+                                    return `
+                                        <tr>
+                                            <td><strong>${escapeHtml(st.username)}</strong> <span style="color:#64748b;font-size:11px;">(${escapeHtml(uid)})</span></td>
+                                            <td>${st.active
+                                                ? '<span style="padding:3px 9px;border-radius:7px;background:rgba(16,185,129,0.14);color:#34d399;font-weight:800;font-size:11px;">حاضر الآن</span>'
+                                                : '<span style="padding:3px 9px;border-radius:7px;background:rgba(148,163,184,0.12);color:#94a3b8;font-weight:700;font-size:11px;">غير متصل بالدوام</span>'}</td>
+                                            <td>${st.days.size} يوم</td>
+                                            <td style="color:#f87171;">${empAbsent} يوم</td>
+                                            <td><span class="perm-tag">${formatDurationMs(st.ms)} ساعة</span></td>
+                                        </tr>
+                                    `;
+                                }).join('')
+                                : '<tr><td colspan="5" style="text-align:center;color:#64748b;">لا توجد بيانات ضمن هذا النطاق.</td></tr>'}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        `
+        : '';
+
+    const rowsHtml = filteredRecords.length
+        ? filteredRecords.slice(0, 120).map((r, i) => {
+            const durText = formatDurationMs((r.checkOutTs || Date.now()) - r.checkInTs);
+            const statusBadge = r.checkOutTs
+                ? '<span style="padding:3px 10px;border-radius:7px;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.28);color:#38bdf8;font-size:11px;font-weight:800;">مكتمل</span>'
+                : '<span style="padding:3px 10px;border-radius:7px;background:rgba(16,185,129,0.14);border:1px solid rgba(16,185,129,0.3);color:#34d399;font-size:11px;font-weight:800;">حاضر الآن</span>';
+
+            return `
+                <tr>
+                    <td>${i + 1}</td>
+                    <td>${escapeHtml(r.dateKey)}</td>
+                    <td><strong>${escapeHtml(r.username)}</strong></td>
+                    <td><span style="padding:3px 9px;border-radius:7px;background:rgba(16,185,129,0.12);color:#34d399;font-weight:700;font-size:11.5px;">${escapeHtml(r.checkInTime)}</span></td>
+                    <td>${r.checkOutTime
+                        ? `<span style="padding:3px 9px;border-radius:7px;background:rgba(239,68,68,0.12);color:#f87171;font-weight:700;font-size:11.5px;">${escapeHtml(r.checkOutTime)}</span>`
+                        : '<span style="color:#64748b;">-</span>'}</td>
+                    <td><span class="perm-tag">${durText}</span></td>
+                    <td>${statusBadge}</td>
+                </tr>
+            `;
+        }).join('')
+        : '<tr><td colspan="7" style="text-align:center;color:#64748b;">لا توجد سجلات حضور مسجلة حاليا.</td></tr>';
+
+    const content = `
+        <div class="box" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px;margin-bottom:18px;">
+            <div style="display:flex;align-items:center;gap:14px;">
+                ${avatarHtml}
+                <div>
+                    <div style="font-size:17px;font-weight:900;color:#f8fafc;">${escapeHtml(currentUser.username)}</div>
+                    <div style="font-size:12px;color:#94a3b8;">الآيدي: ${escapeHtml(currentUser.id)} | القسم: <span style="color:#38bdf8;">${escapeHtml(myDept)}</span></div>
+                </div>
+            </div>
+            <div style="text-align:center;">
+                <div style="font-size:11.5px;color:#94a3b8;margin-bottom:3px;">مدة الدوام الحالي</div>
+                <div id="liveShiftTimer" style="font-size:20px;font-weight:900;color:${myActiveShift ? '#34d399' : '#64748b'};font-variant-numeric:tabular-nums;">
+                    ${myActiveShift ? formatDurationMs(Date.now() - myActiveShift.checkInTs) : '00:00'}
+                </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;min-width:210px;">
+                ${myActiveShift
+                    ? `<button class="action-btn btn-ban" onclick="checkOutShift()">تسجيل انصراف</button>`
+                    : `<button class="action-btn btn-green" onclick="checkInShift()">تسجيل حضور</button>`}
+            </div>
+        </div>
+
+        <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));margin-bottom:18px;">
+            <div class="stat-card">
+                <div class="label">أيام الفترة</div>
+                <div class="value">${totalPeriodDays}</div>
+            </div>
+            <div class="stat-card">
+                <div class="label">أيام الحضور</div>
+                <div class="value" style="color:#34d399;">${uniquePresentDays}</div>
+            </div>
+            <div class="stat-card">
+                <div class="label">مجموع ساعات العمل</div>
+                <div class="value">${formatDurationMs(totalMs)}</div>
+            </div>
+            <div class="stat-card">
+                <div class="label">أيام الغياب</div>
+                <div class="value" style="color:#f87171;">${absentDays}</div>
+            </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-bottom:18px;">
+            <div class="box" style="margin-bottom:0;">
+                <h2>فلترة السجل</h2>
+                <form method="GET" action="/attendance">
+                    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;">
+                        <select name="period">
+                            <option value="month" ${period === 'month' ? 'selected' : ''}>هذا الشهر</option>
+                            <option value="week" ${period === 'week' ? 'selected' : ''}>هذا الأسبوع</option>
+                            <option value="all" ${period === 'all' ? 'selected' : ''}>كل السجلات</option>
+                        </select>
+                        <input type="date" name="from" value="${escapeHtml(fromDate)}">
+                        <input type="date" name="to" value="${escapeHtml(toDate)}">
+                    </div>
+                    ${isOwner ? `<input type="text" name="q" placeholder="ابحث باسم الإداري أو الآيدي..." value="${escapeHtml(req.query.q || '')}">` : ''}
+                    <button type="submit" class="action-btn btn-blue" style="width:100%;">تطبيق الفلتر</button>
+                </form>
+            </div>
+
+            <div class="box" style="margin-bottom:0;">
+                <h2>مؤشر ساعات الحضور (آخر 7 أيام)</h2>
+                <svg viewBox="0 0 320 112" style="width:100%;height:130px;background:rgba(7,11,22,0.88);border:1px solid rgba(148,163,184,0.12);border-radius:10px;">
+                    <polyline fill="none" stroke="#38bdf8" stroke-width="2.5" points="${svgPoints}" />
+                    ${svgDots}
+                </svg>
+            </div>
+        </div>
+
+        ${activeBannerHtml}
+        ${summaryTableHtml}
+
+        <div class="box" style="margin-bottom:0;">
+            <h2>سجل الحضور والانصراف</h2>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>#</th>
+                            <th>التاريخ</th>
+                            <th>الإداري</th>
+                            <th>وقت الحضور</th>
+                            <th>وقت الانصراف</th>
+                            <th>ساعات العمل</th>
+                            <th>الحالة</th>
+                        </tr>
+                    </thead>
+                    <tbody>${rowsHtml}</tbody>
+                </table>
+            </div>
+        </div>
+
+        <script>
+            const activeCheckInTs = ${myActiveShift ? Number(myActiveShift.checkInTs) : 'null'};
+            if (activeCheckInTs) {
+                setInterval(() => {
+                    const diff = Math.max(0, Date.now() - activeCheckInTs);
+                    const mins = Math.floor(diff / 60000);
+                    const hrs = Math.floor(mins / 60);
+                    const rem = mins % 60;
+                    const el = document.getElementById('liveShiftTimer');
+                    if (el) el.textContent = String(hrs).padStart(2, '0') + ':' + String(rem).padStart(2, '0');
+                }, 15000);
+            }
+
+            function checkInShift() {
+                fetch('/api/attendance/checkin', { method: 'POST' })
+                    .then(res => res.json())
+                    .then(d => { alert(d.message); location.reload(); });
+            }
+
+            function checkOutShift() {
+                if (!confirm('تأكيد تسجيل الانصراف وحساب ساعات العمل؟')) return;
+                fetch('/api/attendance/checkout', { method: 'POST' })
+                    .then(res => res.json())
+                    .then(d => { alert(d.message); location.reload(); });
+            }
+        </script>
+    `;
+    res.send(getLayout('الحضور والانصراف', 'attendance', content, req.session.user, req.access));
+});
+
+app.post('/api/attendance/checkin', checkAuth, rateLimit(20, 60000), requirePerm('attendance_use', true), (req, res) => {
+    const user = req.session.user;
+    const existing = attendanceRecords.find(r => r.userId === user.id && !r.checkOutTs);
+    if (existing) {
+        return res.status(400).json({ message: 'أنت مسجل حضور بالفعل ولم تسجل انصراف بعد.' });
+    }
+
+    const now = new Date();
+    const profile = staffProfiles[user.id] || {};
+    const record = {
+        id: `ATT-${Date.now().toString(36)}`,
+        userId: user.id,
+        username: user.username,
+        department: profile.department || 'الإدارة العامة',
+        dateKey: now.toISOString().slice(0, 10),
+        checkInTs: now.getTime(),
+        checkInTime: now.toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' }),
+        checkOutTs: null,
+        checkOutTime: ''
+    };
+
+    attendanceRecords.unshift(record);
+    saveAttendanceStore();
+    recordStaffAction(user);
+    addLog('ATTENDANCE_IN', `تسجيل حضور ${user.username} (${user.id})`, 'ACTIONS');
+    res.json({ message: 'تم تسجيل حضورك بنجاح، دوام موفق.' });
+});
+
+app.post('/api/attendance/checkout', checkAuth, rateLimit(20, 60000), requirePerm('attendance_use', true), (req, res) => {
+    const user = req.session.user;
+    const active = attendanceRecords.find(r => r.userId === user.id && !r.checkOutTs);
+    if (!active) {
+        return res.status(400).json({ message: 'لا يوجد لك تسجيل حضور مفتوح حاليا.' });
+    }
+
+    const now = new Date();
+    active.checkOutTs = now.getTime();
+    active.checkOutTime = now.toLocaleTimeString('ar-SA', { hour: '2-digit', minute: '2-digit' });
+    saveAttendanceStore();
+
+    const worked = formatDurationMs(active.checkOutTs - active.checkInTs);
+    addLog('ATTENDANCE_OUT', `تسجيل انصراف ${user.username} - المدة: ${worked}`, 'ACTIONS');
+    res.json({ message: `تم تسجيل الانصراف بنجاح. مدة دوامك: ${worked}` });
 });
 
 app.post('/api/alerts/test', checkAuth, requirePerm('alerts_view', true), async (req, res) => {
