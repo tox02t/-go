@@ -26,7 +26,7 @@ const PROFILES_FILE = path.join(DATA_DIR, 'profiles-data.json');
 const ATTENDANCE_FILE = path.join(DATA_DIR, 'attendance-data.json');
 const ALERT_CHANNEL_ID = '1572146302039367741';
 const STORAGE_CHANNEL_ID = process.env.STORAGE_CHANNEL_ID || '';
-const STORAGE_CHANNEL_NAME = 'tox-panel-storage';
+const STORAGE_CHANNEL_NAME = 'tox--storage';
 
 const client = new Client({
     intents: [
