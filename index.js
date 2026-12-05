@@ -1,4 +1,4 @@
-const { Client, GatewayIntentBits, Partials, ChannelType } = require('discord.js');
+const { Client, GatewayIntentBits, Partials, ChannelType, AuditLogEvent } = require('discord.js');
 const express = require('express');
 const session = require('express-session');
 const crypto = require('crypto');
@@ -11,6 +11,7 @@ const PORT = process.env.PORT || 10000;
 const PERMS_FILE = path.join(__dirname, 'permissions-data.json');
 const PERMS_BACKUP_FILE = path.join(__dirname, 'permissions-data.bak.json');
 const LOGS_FILE = path.join(__dirname, 'logs-data.json');
+const ALERT_CHANNEL_ID = '1572146302039367741';
 
 const client = new Client({
     intents: [
@@ -68,6 +69,48 @@ function addLog(type, message, category = 'SYSTEM') {
     liveLogs.unshift({ type, message, time, category });
     if (liveLogs.length > 200) liveLogs.pop();
     saveLogsStore();
+}
+
+const recentBanAlertKeys = new Map();
+
+async function sendBanWarning(guild, targetUser, reason, executorLabel) {
+    if (!ALERT_CHANNEL_ID) return;
+
+    const dedupeKey = `${guild ? guild.id : 'guild'}:${targetUser ? targetUser.id : 'unknown'}`;
+    const now = Date.now();
+    const lastSent = recentBanAlertKeys.get(dedupeKey);
+    if (lastSent && now - lastSent < 4000) return;
+    recentBanAlertKeys.set(dedupeKey, now);
+
+    if (recentBanAlertKeys.size > 300) {
+        for (const [k, ts] of recentBanAlertKeys.entries()) {
+            if (now - ts > 15000) recentBanAlertKeys.delete(k);
+        }
+    }
+
+    try {
+        let channel = client.channels.cache.get(ALERT_CHANNEL_ID);
+        if (!channel) {
+            channel = await client.channels.fetch(ALERT_CHANNEL_ID).catch(() => null);
+        }
+        if (!channel || !channel.isTextBased()) return;
+
+        const timeNow = new Date().toLocaleString('ar-SA');
+        const targetTag = targetUser ? (targetUser.tag || targetUser.username || targetUser.id) : 'غير معروف';
+        const targetId = targetUser ? targetUser.id : 'غير معروف';
+        const cleanReason = reason && String(reason).trim() ? String(reason).trim() : 'بدون سبب مسجل';
+        const cleanExecutor = executorLabel && String(executorLabel).trim() ? String(executorLabel).trim() : 'غير محدد';
+
+        await channel.send(
+            `تحذير: تم تسجيل عملية حظر جديدة\n` +
+            `المنفذ: ${cleanExecutor}\n` +
+            `العضو المحظور: ${targetTag} (${targetId})\n` +
+            `السبب: ${cleanReason}\n` +
+            `الوقت: ${timeNow}`
+        );
+    } catch (err) {
+        console.error('Failed sending ban warning:', err.message);
+    }
 }
 
 function sleep(ms) {
@@ -1311,6 +1354,10 @@ app.post('/api/action', checkAuth, rateLimit(30, 60000), async (req, res) => {
         if (type === 'ban') {
             await member.ban({ reason });
             addLog('BAN', `حظر ${member.user.tag} - السبب: ${reason}`, 'ACTIONS');
+            const panelExecutor = req.session && req.session.user
+                ? `${req.session.user.username} (${req.session.user.id})`
+                : 'مشرف اللوحة';
+            await sendBanWarning(guild, member.user, reason, panelExecutor);
         } else if (type === 'kick') {
             await member.kick(reason);
             addLog('KICK', `طرد ${member.user.tag} - السبب: ${reason}`, 'ACTIONS');
@@ -1530,6 +1577,42 @@ app.post('/api/broadcast', checkAuth, rateLimit(5, 60000), requirePerm('messages
         res.json({ message: `تم الإرسال إلى ${successCount} عضو (تعذر الإرسال لـ ${failedCount}).` });
     } catch (e) {
         res.status(500).json({ message: 'حدث خطأ أثناء الإرسال الجماعي.' });
+    }
+});
+
+client.on('guildBanAdd', async (ban) => {
+    try {
+        const guild = ban.guild;
+        let executorLabel = 'غير محدد';
+        let reason = ban.reason || 'بدون سبب مسجل';
+
+        if (guild && guild.members && guild.members.me && guild.members.me.permissions.has('ViewAuditLog')) {
+            const logs = await guild.fetchAuditLogs({
+                type: AuditLogEvent.MemberBanAdd,
+                limit: 5
+            }).catch(() => null);
+
+            if (logs && logs.entries) {
+                const now = Date.now();
+                const entry = logs.entries.find(e =>
+                    e.target &&
+                    e.target.id === ban.user.id &&
+                    now - e.createdTimestamp < 15000
+                );
+                if (entry) {
+                    if (entry.executor) {
+                        executorLabel = `${entry.executor.tag} (${entry.executor.id})`;
+                    }
+                    if (entry.reason) {
+                        reason = entry.reason;
+                    }
+                }
+            }
+        }
+
+        await sendBanWarning(guild, ban.user, reason, executorLabel);
+    } catch (err) {
+        console.error('guildBanAdd warning error:', err.message);
     }
 });
 
