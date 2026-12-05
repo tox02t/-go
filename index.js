@@ -28,6 +28,122 @@ function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+const PERMISSION_KEYS = [
+    { key: 'actions_view', label: 'دخول صفحة الإدارة والعقوبات' },
+    { key: 'member_lookup', label: 'فحص معلومات الأعضاء' },
+    { key: 'punish_basic', label: 'طرد وميوت وفك ميوت' },
+    { key: 'ban_manage', label: 'حظر وفك حظر الأعضاء' },
+    { key: 'roles_manage', label: 'إعطاء وإزالة الرتب' },
+    { key: 'nickname_manage', label: 'تعديل الأسماء المستعارة' },
+    { key: 'channels_manage', label: 'قفل وفتح وإنشاء الرومات' },
+    { key: 'messages_send', label: 'إرسال رسائل للرومات والخاص والتعميم' },
+    { key: 'suspend_manage', label: 'إيقاف وفك إيقاف الخدمات' },
+    { key: 'logs_view', label: 'عرض وتصدير السجلات المباشرة' }
+];
+
+const ALL_PERMS = PERMISSION_KEYS.reduce((acc, p) => {
+    acc[p.key] = true;
+    return acc;
+}, {});
+
+const customRoles = {
+    'supervisor': {
+        name: 'مشرف عام',
+        permissions: {
+            actions_view: true,
+            member_lookup: true,
+            punish_basic: true,
+            ban_manage: false,
+            roles_manage: false,
+            nickname_manage: true,
+            channels_manage: true,
+            messages_send: false,
+            suspend_manage: false,
+            logs_view: true
+        }
+    }
+};
+
+const userRoleAssignments = {};
+
+function makeRoleId(name) {
+    const base = String(name || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9\u0600-\u06ff]+/g, '-')
+        .replace(/^-+|-+$/g, '') || 'role';
+    if (!customRoles[base]) return base;
+    return `${base}-${Date.now().toString(36).slice(-4)}`;
+}
+
+async function getUserAccess(userId) {
+    if (!userId) return { isOwnerAdmin: false, roleId: null, roleName: 'بدون صلاحية', permissions: {} };
+
+    if (GUILD_ID) {
+        try {
+            const guild = await client.guilds.fetch(GUILD_ID);
+            const member = await guild.members.fetch(userId).catch(() => null);
+            if (member) {
+                const hasRoleById = member.roles.cache.has(REQUIRED_ROLE_ID);
+                const hasRoleByName = member.roles.cache.some(r => r.name.toLowerCase() === REQUIRED_ROLE_NAME.toLowerCase());
+                if (hasRoleById || hasRoleByName) {
+                    return {
+                        isOwnerAdmin: true,
+                        roleId: 'management',
+                        roleName: REQUIRED_ROLE_NAME,
+                        permissions: { ...ALL_PERMS }
+                    };
+                }
+            }
+        } catch (e) {}
+    }
+
+    const assignedRoleId = userRoleAssignments[userId];
+    if (assignedRoleId && customRoles[assignedRoleId]) {
+        const roleObj = customRoles[assignedRoleId];
+        return {
+            isOwnerAdmin: false,
+            roleId: assignedRoleId,
+            roleName: roleObj.name,
+            permissions: { ...roleObj.permissions }
+        };
+    }
+
+    return {
+        isOwnerAdmin: false,
+        roleId: null,
+        roleName: 'غير مصرح',
+        permissions: {}
+    };
+}
+
+function hasPerm(access, permKey) {
+    if (!access) return false;
+    if (access.isOwnerAdmin) return true;
+    return Boolean(access.permissions && access.permissions[permKey]);
+}
+
+function requirePerm(permKey, jsonMode = false) {
+    return async (req, res, next) => {
+        const access = req.access || await getUserAccess(req.session && req.session.user && req.session.user.id);
+        req.access = access;
+        if (hasPerm(access, permKey)) return next();
+        if (jsonMode) {
+            return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء.' });
+        }
+        return res.status(403).send(`
+            <html lang="ar" dir="rtl">
+            <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
+            <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
+                <h1 style="color:#f87171;">هذه الصلاحية غير متاحة لحسابك</h1>
+                <p style="color:#94a3b8;margin-top:10px;">حسابك لا يملك الإذن المطلوب للوصول إلى هذا القسم.</p>
+                <a href="/" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">العودة للرئيسية</a>
+            </body>
+            </html>
+        `);
+    };
+}
+
 app.set('trust proxy', 1);
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
@@ -68,32 +184,34 @@ async function checkAuth(req, res, next) {
             return res.status(500).send("خطأ: متغير GUILD_ID غير مضبوط في Render.");
         }
 
-        const guild = await client.guilds.fetch(GUILD_ID);
-        const member = await guild.members.fetch(req.session.user.id).catch(() => null);
+        const access = await getUserAccess(req.session.user.id);
+        req.access = access;
 
-        if (!member) {
-            return res.status(403).send(`
-                <html lang="ar" dir="rtl">
-                <head><meta charset="UTF-8"><title>غير موجود</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
-                <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
-                    <h1 style="color:#f87171;">أنت لست موجودا في السيرفر</h1>
-                    <p style="color:#94a3b8;margin-top:10px;">عذرا، البوت لا يراك داخل السيرفر الرئيسي أو أنك غير منضم إليه.</p>
-                    <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">تسجيل بحساب آخر</a>
-                </body>
-                </html>
-            `);
-        }
+        const hasAssignedPanelRole = !access.isOwnerAdmin && Boolean(access.roleId);
 
-        const hasRoleById = member.roles.cache.has(REQUIRED_ROLE_ID);
-        const hasRoleByName = member.roles.cache.some(r => r.name.toLowerCase() === REQUIRED_ROLE_NAME.toLowerCase());
+        if (!access.isOwnerAdmin && !hasAssignedPanelRole) {
+            const guild = await client.guilds.fetch(GUILD_ID);
+            const member = await guild.members.fetch(req.session.user.id).catch(() => null);
 
-        if (!hasRoleById && !hasRoleByName) {
+            if (!member) {
+                return res.status(403).send(`
+                    <html lang="ar" dir="rtl">
+                    <head><meta charset="UTF-8"><title>غير موجود</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
+                    <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
+                        <h1 style="color:#f87171;">غير مصرح لك بالدخول</h1>
+                        <p style="color:#94a3b8;margin-top:10px;">حسابك لا يملك صلاحية مسجلة في اللوحة ولا يحمل رتبة (${REQUIRED_ROLE_NAME}).</p>
+                        <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">تسجيل بحساب آخر</a>
+                    </body>
+                    </html>
+                `);
+            }
+
             return res.send(`
                 <html lang="ar" dir="rtl">
                 <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
                 <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
                     <h1 style="color:#f87171;">غير مصرح لك بالدخول</h1>
-                    <p style="color:#94a3b8;margin-top:10px;">عذرا، حسابك لا يحمل رتبة الإدارة المطلوبة (${REQUIRED_ROLE_NAME}) في السيرفر.</p>
+                    <p style="color:#94a3b8;margin-top:10px;">حسابك لم يُمنح صلاحية دخول عبر الآيدي ولم يحمل رتبة (${REQUIRED_ROLE_NAME}).</p>
                     <a href="/logout" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">تسجيل بحساب آخر</a>
                 </body>
                 </html>
@@ -102,7 +220,7 @@ async function checkAuth(req, res, next) {
 
         if (!req.session.loggedAccess) {
             req.session.loggedAccess = true;
-            addLog('LOGIN', `دخول المشرف ${req.session.user.username} (${req.session.user.id})`, 'AUTH');
+            addLog('LOGIN', `دخول ${req.session.user.username} (${req.session.user.id}) - الصلاحية: ${access.roleName}`, 'AUTH');
         }
 
         next();
@@ -129,7 +247,7 @@ function getLoginPage() {
     <body>
         <div class="login-card">
             <h1>TOX Panel</h1>
-            <p>لوحة التحكم محمية بنظام تسجيل دخول. يرجى الدخول بحساب ديسكورد للتحقق من صلاحية (${REQUIRED_ROLE_NAME}).</p>
+            <p>لوحة التحكم محمية بنظام تسجيل دخول. يرجى الدخول بحساب ديسكورد للتحقق من الصلاحية أو رتبة (${REQUIRED_ROLE_NAME}).</p>
             <a href="/auth/discord" class="btn-discord">تسجيل الدخول بواسطة Discord</a>
         </div>
     </body>
@@ -191,16 +309,29 @@ app.get('/logout', (req, res) => {
     const currentUser = req.session.user;
     req.session.destroy(() => {
         if (currentUser) {
-            addLog('LOGOUT', `خروج المشرف ${currentUser.username} (${currentUser.id})`, 'AUTH');
+            addLog('LOGOUT', `خروج ${currentUser.username} (${currentUser.id})`, 'AUTH');
         }
         res.redirect('/');
     });
 });
 
-function getLayout(title, activePage, content, user) {
+function getLayout(title, activePage, content, user, access) {
     const botName = client.user ? client.user.username : 'TOX Shield';
     const status = client.isReady() ? 'متصل' : 'غير متصل';
     const userName = user ? user.username : 'مشرف';
+    const roleLabel = access ? access.roleName : REQUIRED_ROLE_NAME;
+
+    const canActions = hasPerm(access, 'actions_view') ||
+        hasPerm(access, 'member_lookup') ||
+        hasPerm(access, 'punish_basic') ||
+        hasPerm(access, 'ban_manage') ||
+        hasPerm(access, 'roles_manage') ||
+        hasPerm(access, 'nickname_manage') ||
+        hasPerm(access, 'channels_manage') ||
+        hasPerm(access, 'messages_send');
+    const canSuspend = hasPerm(access, 'suspend_manage');
+    const canLogs = hasPerm(access, 'logs_view');
+    const isOwner = Boolean(access && access.isOwnerAdmin);
 
     return `
     <!DOCTYPE html>
@@ -215,7 +346,7 @@ function getLayout(title, activePage, content, user) {
             .sidebar { width: 260px; background: #0c1424; border-left: 1px solid #1b2840; display: flex; flex-direction: column; position: fixed; right: 0; top: 0; height: 100%; z-index: 1000; transition: right 0.25s ease; }
             .sidebar-header { padding: 20px 22px; font-size: 18px; font-weight: 900; color: #38bdf8; border-bottom: 1px solid #1b2840; display: flex; justify-content: space-between; align-items: center; }
             .close-menu { background: none; border: none; color: #f87171; font-size: 20px; font-weight: 700; cursor: pointer; display: none; }
-            .sidebar-menu { list-style: none; padding: 18px 12px; flex: 1; }
+            .sidebar-menu { list-style: none; padding: 18px 12px; flex: 1; overflow-y: auto; }
             .sidebar-menu li { margin-bottom: 7px; border-radius: 10px; font-weight: 600; font-size: 14px; color: #94a3b8; transition: background 0.2s ease, color 0.2s ease; }
             .sidebar-menu li a { color: inherit; text-decoration: none; display: block; padding: 11px 15px; border-radius: 10px; }
             .sidebar-menu li:hover, .sidebar-menu li.active { background: rgba(56, 189, 248, 0.12); color: #38bdf8; }
@@ -249,6 +380,12 @@ function getLayout(title, activePage, content, user) {
             .log-list li:last-child { border-bottom: none; }
             .log-list .time { color: #94a3b8; font-size: 11px; background: #132038; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
             .member-card { background: #080d18; border: 1px solid #1e2d48; padding: 12px 14px; border-radius: 10px; margin-top: 10px; font-size: 12px; line-height: 1.8; color: #cbd5e1; display: none; }
+            .perm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-bottom: 14px; }
+            .perm-item { display: flex; align-items: center; gap: 8px; background: #080d18; border: 1px solid #1b2840; padding: 9px 12px; border-radius: 9px; font-size: 12px; color: #e2e8f0; cursor: pointer; }
+            .perm-item input[type="checkbox"] { width: auto; margin: 0; cursor: pointer; }
+            .data-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+            .data-table th, .data-table td { padding: 10px 12px; border-bottom: 1px solid #1b2840; text-align: right; color: #cbd5e1; }
+            .data-table th { color: #38bdf8; font-weight: 800; background: #080d18; }
 
             @media(max-width: 900px) {
                 .sidebar { right: -260px; }
@@ -269,15 +406,16 @@ function getLayout(title, activePage, content, user) {
             </div>
             <ul class="sidebar-menu">
                 <li class="${activePage === 'home' ? 'active' : ''}"><a href="/">الرئيسية</a></li>
-                <li class="${activePage === 'actions' ? 'active' : ''}"><a href="/actions">الإدارة والعقوبات</a></li>
-                <li class="${activePage === 'suspend' ? 'active' : ''}"><a href="/suspend">إيقاف الخدمات</a></li>
-                <li class="${activePage === 'logs' ? 'active' : ''}"><a href="/logs">السجلات المباشرة</a></li>
+                ${canActions ? `<li class="${activePage === 'actions' ? 'active' : ''}"><a href="/actions">الإدارة والعقوبات</a></li>` : ''}
+                ${canSuspend ? `<li class="${activePage === 'suspend' ? 'active' : ''}"><a href="/suspend">إيقاف الخدمات</a></li>` : ''}
+                ${canLogs ? `<li class="${activePage === 'logs' ? 'active' : ''}"><a href="/logs">السجلات المباشرة</a></li>` : ''}
+                ${isOwner ? `<li class="${activePage === 'permissions' ? 'active' : ''}"><a href="/permissions">إعطاء صلاحيات</a></li>` : ''}
                 <li style="margin-top: 24px; background: rgba(239, 68, 68, 0.1); text-align: center;"><a href="/logout" style="color: #f87171;">تسجيل الخروج</a></li>
             </ul>
             <div class="sidebar-info">
                 <p>البوت: <span>${botName}</span></p>
                 <p>المشرف: <span>${userName}</span></p>
-                <p>الصلاحية: <span>Management</span></p>
+                <p>الصلاحية: <span>${roleLabel}</span></p>
             </div>
         </div>
         <main class="main-content">
@@ -338,10 +476,25 @@ app.get('/', checkAuth, async (req, res) => {
             <a href="https://discord.gg/BfwgJXUsQR" target="_blank" style="display: inline-block; background: #5865F2; color: #fff; padding: 11px 24px; border-radius: 10px; text-decoration: none; font-weight: 700; font-size: 13px;">ديسكورد للاستفسارات والتبليغ</a>
         </div>
     `;
-    res.send(getLayout('الرئيسية', 'home', content, req.session.user));
+    res.send(getLayout('الرئيسية', 'home', content, req.session.user, req.access));
 });
 
 app.get('/actions', checkAuth, (req, res) => {
+    const acc = req.access;
+    const allowAnyAction = acc.isOwnerAdmin ||
+        hasPerm(acc, 'actions_view') ||
+        hasPerm(acc, 'member_lookup') ||
+        hasPerm(acc, 'punish_basic') ||
+        hasPerm(acc, 'ban_manage') ||
+        hasPerm(acc, 'roles_manage') ||
+        hasPerm(acc, 'nickname_manage') ||
+        hasPerm(acc, 'channels_manage') ||
+        hasPerm(acc, 'messages_send');
+
+    if (!allowAnyAction) {
+        return requirePerm('actions_view', false)(req, res, () => {});
+    }
+
     const renderLogs = (cat) => {
         const filtered = liveLogs.filter(l => l.category === cat);
         if (filtered.length === 0) return '<li style="color:#64748b;text-align:center;padding:12px;">لا توجد سجلات حاليا...</li>';
@@ -608,10 +761,10 @@ app.get('/actions', checkAuth, (req, res) => {
             }
         </script>
     `;
-    res.send(getLayout('الإدارة والعقوبات', 'actions', content, req.session.user));
+    res.send(getLayout('الإدارة والعقوبات', 'actions', content, req.session.user, req.access));
 });
 
-app.get('/suspend', checkAuth, (req, res) => {
+app.get('/suspend', checkAuth, requirePerm('suspend_manage', false), (req, res) => {
     const content = `
         <div class="box" style="max-width: 600px; margin: 12px auto;">
             <h2>نظام إيقاف الخدمات</h2>
@@ -642,10 +795,10 @@ app.get('/suspend', checkAuth, (req, res) => {
             }
         </script>
     `;
-    res.send(getLayout('إيقاف الخدمات', 'suspend', content, req.session.user));
+    res.send(getLayout('إيقاف الخدمات', 'suspend', content, req.session.user, req.access));
 });
 
-app.get('/logs', checkAuth, (req, res) => {
+app.get('/logs', checkAuth, requirePerm('logs_view', false), (req, res) => {
     const allItems = liveLogs.map((l) =>
         `<li data-cat="${l.category.toLowerCase()}" data-text="${(l.type + ' ' + l.message).toLowerCase()}"><span><strong>[${l.category}]</strong> ${l.message}</span> <span class="time">${l.time}</span></li>`
     ).join('');
@@ -684,17 +837,260 @@ app.get('/logs', checkAuth, (req, res) => {
             }
         </script>
     `;
-    res.send(getLayout('السجلات', 'logs', content, req.session.user));
+    res.send(getLayout('السجلات', 'logs', content, req.session.user, req.access));
 });
 
-app.get('/api/logs/export', checkAuth, (req, res) => {
+app.get('/permissions', checkAuth, (req, res) => {
+    if (!req.access || !req.access.isOwnerAdmin) {
+        return res.status(403).send(`
+            <html lang="ar" dir="rtl">
+            <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
+            <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
+                <h1 style="color:#f87171;">خاص بالمسؤول الأساسي فقط</h1>
+                <p style="color:#94a3b8;margin-top:10px;">إدارة الصلاحيات متاحة لحاملي رتبة (${REQUIRED_ROLE_NAME}) فقط.</p>
+                <a href="/" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">العودة للرئيسية</a>
+            </body>
+            </html>
+        `);
+    }
+
+    const permCheckboxes = PERMISSION_KEYS.map(p =>
+        `<label class="perm-item"><input type="checkbox" class="perm-cb" value="${p.key}"><span>${p.label}</span></label>`
+    ).join('');
+
+    const roleOptions = Object.entries(customRoles).map(([id, r]) =>
+        `<option value="${id}">${r.name} (${id})</option>`
+    ).join('');
+
+    const rolesTableRows = Object.entries(customRoles).map(([id, r]) => {
+        const enabledNames = PERMISSION_KEYS.filter(p => r.permissions[p.key]).map(p => p.label);
+        return `
+            <tr>
+                <td><strong>${r.name}</strong></td>
+                <td>${id}</td>
+                <td>${enabledNames.length ? enabledNames.join(' ، ') : 'بدون خواص'}</td>
+                <td><button class="action-btn btn-ban" style="padding:5px 10px;min-width:65px;font-size:11px;" onclick="deleteCustomRole('${id}')">حذف</button></td>
+            </tr>
+        `;
+    }).join('');
+
+    const assignedRows = Object.entries(userRoleAssignments).map(([uid, rid]) => {
+        const rName = customRoles[rid] ? `${customRoles[rid].name} (${rid})` : rid;
+        return `
+            <tr>
+                <td>${uid}</td>
+                <td>${rName}</td>
+                <td><button class="action-btn btn-ban" style="padding:5px 10px;min-width:65px;font-size:11px;" onclick="revokeUserPerm('${uid}')">سحب</button></td>
+            </tr>
+        `;
+    }).join('');
+
+    const content = `
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 18px;">
+            <div class="box" style="margin-bottom: 0;">
+                <h2>إنشاء صلاحية جديدة وتحديد الخواص</h2>
+                <input type="text" id="newRoleName" placeholder="اسم الصلاحية (مثال: مراقب عقوبات، دعم فني)...">
+                <div class="perm-grid">${permCheckboxes}</div>
+                <button class="action-btn btn-blue" onclick="createCustomRole()" style="width: 100%;">حفظ الصلاحية</button>
+            </div>
+
+            <div class="box" style="margin-bottom: 0;">
+                <h2>منح صلاحية لشخص عبر آيدي الحساب</h2>
+                <p style="color:#94a3b8;font-size:12px;margin-bottom:10px;">رتبة ${REQUIRED_ROLE_NAME} مخصصة للمسؤول الأساسي، وهنا تمنح صلاحية بالآيدي لأي شخص ليدخل اللوحة حسب الخواص المحددة.</p>
+                <input type="text" id="targetAdminId" placeholder="الصق آيدي الشخص هنا...">
+                <select id="assignRoleSelect">
+                    ${roleOptions || '<option value="">لا توجد صلاحيات محفوظة</option>'}
+                </select>
+                <div class="btn-group">
+                    <button class="action-btn btn-green" onclick="assignUserRole()">إعطاء الصلاحية</button>
+                    <button class="action-btn btn-ban" onclick="revokeUserPerm()">سحب الصلاحية</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="box" style="margin-bottom: 18px;">
+            <h2>الصلاحيات المنشأة والبرمشن الخاص بكل واحدة</h2>
+            <div style="overflow-x:auto;">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>الاسم</th>
+                            <th>المعرف</th>
+                            <th>الخواص المفعلة</th>
+                            <th>إجراء</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${rolesTableRows || '<tr><td colspan="4" style="text-align:center;color:#64748b;">لا توجد صلاحيات مضافة.</td></tr>'}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="box" style="margin-bottom: 0;">
+            <h2>الأشخاص الممنوحون صلاحية بالآيدي</h2>
+            <div style="overflow-x:auto;">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>آيدي الحساب</th>
+                            <th>الصلاحية</th>
+                            <th>إجراء</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${assignedRows || '<tr><td colspan="3" style="text-align:center;color:#64748b;">لا يوجد أشخاص مضافون حاليا.</td></tr>'}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <script>
+            function createCustomRole() {
+                const name = document.getElementById('newRoleName').value.trim();
+                if (!name) return alert('الرجاء إدخال اسم الصلاحية');
+                const permissions = {};
+                document.querySelectorAll('.perm-cb').forEach(cb => {
+                    permissions[cb.value] = cb.checked;
+                });
+
+                fetch('/api/permissions/role/create', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name, permissions })
+                }).then(res => res.json()).then(d => {
+                    alert(d.message);
+                    location.reload();
+                });
+            }
+
+            function deleteCustomRole(roleId) {
+                if (!confirm('تأكيد حذف هذه الصلاحية؟')) return;
+                fetch('/api/permissions/role/delete', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ roleId })
+                }).then(res => res.json()).then(d => {
+                    alert(d.message);
+                    location.reload();
+                });
+            }
+
+            function assignUserRole() {
+                const userId = document.getElementById('targetAdminId').value.trim();
+                const roleId = document.getElementById('assignRoleSelect').value;
+                if (!userId || !roleId) return alert('أدخل آيدي الشخص واختر الصلاحية');
+                fetch('/api/permissions/user/assign', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ userId, roleId })
+                }).then(res => res.json()).then(d => {
+                    alert(d.message);
+                    location.reload();
+                });
+            }
+
+            function revokeUserPerm(specificId) {
+                const userId = specificId || document.getElementById('targetAdminId').value.trim();
+                if (!userId) return alert('أدخل آيدي الشخص');
+                if (!confirm('تأكيد سحب الصلاحية عن هذا الشخص؟')) return;
+                fetch('/api/permissions/user/revoke', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ userId })
+                }).then(res => res.json()).then(d => {
+                    alert(d.message);
+                    location.reload();
+                });
+            }
+        </script>
+    `;
+    res.send(getLayout('إعطاء صلاحيات', 'permissions', content, req.session.user, req.access));
+});
+
+app.post('/api/permissions/role/create', checkAuth, (req, res) => {
+    if (!req.access || !req.access.isOwnerAdmin) {
+        return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
+    }
+    const { name, permissions } = req.body;
+    if (!name || !String(name).trim()) {
+        return res.status(400).json({ message: 'اسم الصلاحية مطلوب.' });
+    }
+
+    const roleId = makeRoleId(name);
+    const cleanPerms = {};
+    PERMISSION_KEYS.forEach(p => {
+        cleanPerms[p.key] = Boolean(permissions && permissions[p.key]);
+    });
+
+    customRoles[roleId] = {
+        name: String(name).trim().slice(0, 40),
+        permissions: cleanPerms
+    };
+
+    addLog('PERM_ROLE', `إنشاء صلاحية [${customRoles[roleId].name}] بواسطة ${req.session.user.username}`, 'AUTH');
+    res.json({ message: `تم إنشاء الصلاحية [${customRoles[roleId].name}] بنجاح.` });
+});
+
+app.post('/api/permissions/role/delete', checkAuth, (req, res) => {
+    if (!req.access || !req.access.isOwnerAdmin) {
+        return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
+    }
+    const { roleId } = req.body;
+    if (!roleId || !customRoles[roleId]) {
+        return res.status(404).json({ message: 'الصلاحية غير موجودة.' });
+    }
+
+    const deletedName = customRoles[roleId].name;
+    delete customRoles[roleId];
+    Object.keys(userRoleAssignments).forEach(uid => {
+        if (userRoleAssignments[uid] === roleId) {
+            delete userRoleAssignments[uid];
+        }
+    });
+
+    addLog('PERM_ROLE', `حذف الصلاحية [${deletedName}] بواسطة ${req.session.user.username}`, 'AUTH');
+    res.json({ message: 'تم حذف الصلاحية بنجاح.' });
+});
+
+app.post('/api/permissions/user/assign', checkAuth, (req, res) => {
+    if (!req.access || !req.access.isOwnerAdmin) {
+        return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
+    }
+    const { userId, roleId } = req.body;
+    const cleanId = String(userId || '').trim();
+    if (!cleanId || !customRoles[roleId]) {
+        return res.status(400).json({ message: 'تحقق من آيدي الشخص واختيار الصلاحية.' });
+    }
+
+    userRoleAssignments[cleanId] = roleId;
+    addLog('PERM_USER', `منح صلاحية [${customRoles[roleId].name}] للآيدي ${cleanId} بواسطة ${req.session.user.username}`, 'AUTH');
+    res.json({ message: `تم منح صلاحية ${customRoles[roleId].name} للآيدي ${cleanId}.` });
+});
+
+app.post('/api/permissions/user/revoke', checkAuth, (req, res) => {
+    if (!req.access || !req.access.isOwnerAdmin) {
+        return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
+    }
+    const { userId } = req.body;
+    const cleanId = String(userId || '').trim();
+    if (!cleanId || !userRoleAssignments[cleanId]) {
+        return res.status(404).json({ message: 'هذا الآيدي لا يملك صلاحية مخصصة مسجلة.' });
+    }
+
+    delete userRoleAssignments[cleanId];
+    addLog('PERM_USER', `سحب الصلاحية المخصصة عن الآيدي ${cleanId} بواسطة ${req.session.user.username}`, 'AUTH');
+    res.json({ message: 'تم سحب الصلاحية بنجاح.' });
+});
+
+app.get('/api/logs/export', checkAuth, requirePerm('logs_view', true), (req, res) => {
     const lines = liveLogs.map(l => `[${l.time}] [${l.category}] [${l.type}] ${l.message}`);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="tox-panel-logs.txt"');
     res.send(lines.length ? lines.join('\n') : 'لا توجد سجلات مسجلة.');
 });
 
-app.get('/api/member/:id', checkAuth, async (req, res) => {
+app.get('/api/member/:id', checkAuth, requirePerm('member_lookup', true), async (req, res) => {
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
         const member = await guild.members.fetch(req.params.id).catch(() => null);
@@ -719,7 +1115,7 @@ app.get('/api/member/:id', checkAuth, async (req, res) => {
     }
 });
 
-app.get('/api/ban/:id', checkAuth, async (req, res) => {
+app.get('/api/ban/:id', checkAuth, requirePerm('ban_manage', true), async (req, res) => {
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
         const banInfo = await guild.bans.fetch(req.params.id).catch(() => null);
@@ -739,6 +1135,11 @@ app.get('/api/ban/:id', checkAuth, async (req, res) => {
 
 app.post('/api/action', checkAuth, async (req, res) => {
     const { type, userId, reason, minutes } = req.body;
+    const neededPerm = type === 'ban' ? 'ban_manage' : 'punish_basic';
+    if (!hasPerm(req.access, neededPerm)) {
+        return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء.' });
+    }
+
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
         const member = await guild.members.fetch(userId).catch(() => null);
@@ -767,7 +1168,7 @@ app.post('/api/action', checkAuth, async (req, res) => {
     }
 });
 
-app.post('/api/role', checkAuth, async (req, res) => {
+app.post('/api/role', checkAuth, requirePerm('roles_manage', true), async (req, res) => {
     const { action, userId, roleId } = req.body;
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
@@ -790,7 +1191,7 @@ app.post('/api/role', checkAuth, async (req, res) => {
     }
 });
 
-app.post('/api/unban', checkAuth, async (req, res) => {
+app.post('/api/unban', checkAuth, requirePerm('ban_manage', true), async (req, res) => {
     const { userId } = req.body;
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
@@ -807,7 +1208,7 @@ app.post('/api/unban', checkAuth, async (req, res) => {
     }
 });
 
-app.post('/api/nickname', checkAuth, async (req, res) => {
+app.post('/api/nickname', checkAuth, requirePerm('nickname_manage', true), async (req, res) => {
     const { userId, nickname } = req.body;
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
@@ -823,7 +1224,7 @@ app.post('/api/nickname', checkAuth, async (req, res) => {
     }
 });
 
-app.post('/api/channel/lock', checkAuth, async (req, res) => {
+app.post('/api/channel/lock', checkAuth, requirePerm('channels_manage', true), async (req, res) => {
     const { channelId, mode } = req.body;
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
@@ -849,7 +1250,7 @@ app.post('/api/channel/lock', checkAuth, async (req, res) => {
     }
 });
 
-app.post('/api/channel/create', checkAuth, async (req, res) => {
+app.post('/api/channel/create', checkAuth, requirePerm('channels_manage', true), async (req, res) => {
     const { name, type } = req.body;
     if (!name) return res.status(400).json({ message: 'اسم الروم مطلوب.' });
 
@@ -868,7 +1269,7 @@ app.post('/api/channel/create', checkAuth, async (req, res) => {
     }
 });
 
-app.post('/api/channel/message', checkAuth, async (req, res) => {
+app.post('/api/channel/message', checkAuth, requirePerm('messages_send', true), async (req, res) => {
     const { channelId, message } = req.body;
     if (!channelId || !message) {
         return res.status(400).json({ message: 'أدخل آيدي الروم ونص الرسالة.' });
@@ -889,7 +1290,7 @@ app.post('/api/channel/message', checkAuth, async (req, res) => {
     }
 });
 
-app.post('/api/dm', checkAuth, async (req, res) => {
+app.post('/api/dm', checkAuth, requirePerm('messages_send', true), async (req, res) => {
     const { userId, message } = req.body;
     if (!userId || !message) {
         return res.status(400).json({ message: 'أدخل آيدي العضو ونص الرسالة.' });
@@ -909,7 +1310,7 @@ app.post('/api/dm', checkAuth, async (req, res) => {
     }
 });
 
-app.post('/api/suspend', checkAuth, async (req, res) => {
+app.post('/api/suspend', checkAuth, requirePerm('suspend_manage', true), async (req, res) => {
     const { userId, reason, mode } = req.body;
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
@@ -941,7 +1342,7 @@ app.post('/api/suspend', checkAuth, async (req, res) => {
     }
 });
 
-app.post('/api/broadcast', checkAuth, async (req, res) => {
+app.post('/api/broadcast', checkAuth, requirePerm('messages_send', true), async (req, res) => {
     const { message } = req.body;
     if (!message) return res.status(400).json({ message: 'الرسالة فارغة.' });
 
