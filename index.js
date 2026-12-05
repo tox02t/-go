@@ -220,12 +220,16 @@ function getLayout(title, activePage, content, user) {
 
             .box { background: #0e1626; border: 1px solid #1e293b; padding: 20px; border-radius: 12px; margin-bottom: 20px; }
             .box h2 { font-size: 16px; margin-bottom: 12px; color: #38bdf8; border-bottom: 1px solid #1e293b; padding-bottom: 8px; }
+            .stats-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; margin-bottom: 20px; }
+            .stat-card { background: #090d16; border: 1px solid #1e293b; padding: 18px; border-radius: 10px; text-align: center; }
+            .stat-card .label { color: #94a3b8; font-size: 12px; margin-bottom: 6px; }
+            .stat-card .value { color: #38bdf8; font-size: 22px; font-weight: 900; }
             input, select, textarea { width: 100%; padding: 10px 14px; margin-bottom: 10px; background: #090d16; border: 1px solid #1e293b; color: #fff; border-radius: 8px; font-size: 13px; outline: none; }
             textarea { resize: vertical; height: 80px; }
             .btn-group { display: flex; gap: 8px; flex-wrap: wrap; }
             button.action-btn { flex: 1; padding: 10px; border: none; border-radius: 8px; font-weight: 700; cursor: pointer; color: #fff; font-size: 13px; transition: 0.2s; min-width: 90px; }
             .btn-ban { background: #dc2626; } .btn-kick { background: #d97706; } .btn-timeout { background: #7c3aed; }
-            .btn-green { background: #10b981; } .btn-blue { background: #0284c7; }
+            .btn-green { background: #10b981; } .btn-blue { background: #0284c7; } .btn-gray { background: #334155; }
             .log-list { list-style: none; overflow-y: auto; max-height: 250px; background: #090d16; padding: 10px; border-radius: 8px; border: 1px solid #1e293b; }
             .log-list li { padding: 8px 6px; border-bottom: 1px solid #1e293b; font-size: 12px; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
             .log-list .time { color: #64748b; font-size: 10px; background: #1e293b; padding: 2px 5px; border-radius: 4px; white-space: nowrap; }
@@ -237,6 +241,7 @@ function getLayout(title, activePage, content, user) {
                 .main-content { margin-right: 0; width: 100%; }
                 .menu-toggle { display: block; }
                 .close-menu { display: block; }
+                .stats-grid { grid-template-columns: 1fr; }
             }
         </style>
     </head>
@@ -261,7 +266,7 @@ function getLayout(title, activePage, content, user) {
         </div>
         <main class="main-content">
             <header class="topbar">
-                <button class="menu-toggle" onclick="toggleSidebar()">☰</button>
+                <button class="menu-toggle" onclick="toggleSidebar()">=</button>
                 <div style="font-weight: 700; color: #38bdf8; font-size: 14px;">إدارة سيرفر ديسكورد</div>
                 <div style="font-size: 12px; background: #1e293b; padding: 5px 12px; border-radius: 15px; color: #38bdf8;">${status}</div>
             </header>
@@ -276,11 +281,44 @@ function getLayout(title, activePage, content, user) {
     </html>`;
 }
 
-app.get('/', checkAuth, (req, res) => {
+app.get('/', checkAuth, async (req, res) => {
+    let memberCount = 0;
+    let roleCount = 0;
+    let staffCount = 0;
+
+    try {
+        if (GUILD_ID) {
+            const guild = await client.guilds.fetch(GUILD_ID);
+            await guild.members.fetch().catch(() => {});
+            memberCount = guild.memberCount || guild.members.cache.size || 0;
+            roleCount = guild.roles.cache.size || 0;
+            staffCount = guild.members.cache.filter(m =>
+                !m.user.bot && m.roles.cache.some(r =>
+                    r.id === REQUIRED_ROLE_ID ||
+                    ['admin', 'moderator', 'مشرف', 'management'].some(k => r.name.toLowerCase().includes(k))
+                )
+            ).size;
+        }
+    } catch (e) {}
+
     const content = `
-        <div class="box" style="text-align: center; padding: 50px 20px; background: linear-gradient(135deg, #0e1626 0%, #111e38 100%); border: 1px solid #38bdf833; margin-top: 20px;">
+        <div class="box" style="text-align: center; padding: 40px 20px; background: linear-gradient(135deg, #0e1626 0%, #111e38 100%); border: 1px solid #38bdf833; margin-top: 10px;">
             <h2 style="color: #38bdf8; font-size: 22px; border: none; margin-bottom: 12px;">أهلا بك في لوحة تحكم الإدارة</h2>
-            <p style="color: #94a3b8; font-size: 15px; margin-bottom: 25px; line-height: 1.6;">تم تطوير الموقع من قبل المطور <strong>محمد الشمري</strong></p>
+            <p style="color: #94a3b8; font-size: 15px; margin-bottom: 22px; line-height: 1.6;">تم تطوير الموقع من قبل المطور <strong>محمد الشمري</strong></p>
+            <div class="stats-grid">
+                <div class="stat-card">
+                    <div class="label">إجمالي الأعضاء</div>
+                    <div class="value">${memberCount}</div>
+                </div>
+                <div class="stat-card">
+                    <div class="label">إجمالي الرتب</div>
+                    <div class="value">${roleCount}</div>
+                </div>
+                <div class="stat-card">
+                    <div class="label">أعضاء الإدارة</div>
+                    <div class="value">${staffCount}</div>
+                </div>
+            </div>
             <a href="https://discord.gg/BfwgJXUsQR" target="_blank" style="display: inline-block; background: #5865F2; color: #fff; padding: 12px 25px; border-radius: 10px; text-decoration: none; font-weight: 700; font-size: 14px; transition: 0.2s;">ديسكورد للاستفسارات والتبليغ</a>
         </div>
     `;
@@ -319,18 +357,28 @@ app.get('/actions', checkAuth, (req, res) => {
                     <button class="action-btn btn-ban" onclick="executeAction('ban')">باند</button>
                     <button class="action-btn btn-kick" onclick="executeAction('kick')">طرد</button>
                     <button class="action-btn btn-timeout" onclick="executeAction('timeout')">ميوت</button>
+                    <button class="action-btn btn-gray" onclick="executeAction('untimeout')">فك ميوت</button>
                 </div>
             </div>
 
             <div class="box">
-                <h2>إعطاء / إزالة رتبة</h2>
+                <h2>إعطاء / إزالة رتبة وفك الباند</h2>
                 <input type="text" id="roleUserId" placeholder="آيدي العضو...">
                 <input type="text" id="roleId" placeholder="آيدي الرتبة...">
-                <div class="btn-group">
+                <div class="btn-group" style="margin-bottom: 12px;">
                     <button class="action-btn btn-green" onclick="manageRole('add')">إعطاء</button>
                     <button class="action-btn btn-ban" onclick="manageRole('remove')">إزالة</button>
                 </div>
+                <input type="text" id="unbanUserId" placeholder="آيدي العضو لفك الباند...">
+                <button class="action-btn btn-blue" onclick="unbanUser()" style="width: 100%;">فك الباند</button>
             </div>
+        </div>
+
+        <div class="box" style="margin-bottom: 20px;">
+            <h2>إرسال رسالة خاصة لعضو محدد (DM)</h2>
+            <input type="text" id="dmUserId" placeholder="آيدي العضو...">
+            <textarea id="dmMsg" placeholder="اكتب الرسالة الخاصة هنا..."></textarea>
+            <button class="action-btn btn-blue" onclick="sendDirectMessage()" style="width: 100%;">إرسال للعضو</button>
         </div>
 
         <div class="box" style="margin-bottom: 20px;">
@@ -392,6 +440,33 @@ app.get('/actions', checkAuth, (req, res) => {
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ action, userId, roleId })
                 }).then(res => res.json()).then(d => { alert(d.message); location.reload(); });
+            }
+
+            function unbanUser() {
+                const userId = document.getElementById('unbanUserId').value.trim();
+                if (!userId) return alert('الرجاء إدخال آيدي العضو');
+                if (confirm('تأكيد فك الباند عن هذا العضو؟')) {
+                    fetch('/api/unban', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ userId })
+                    }).then(res => res.json()).then(d => { alert(d.message); location.reload(); });
+                }
+            }
+
+            function sendDirectMessage() {
+                const userId = document.getElementById('dmUserId').value.trim();
+                const message = document.getElementById('dmMsg').value.trim();
+                if (!userId || !message) return alert('أدخل آيدي العضو واكتب الرسالة');
+                fetch('/api/dm', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ userId, message })
+                }).then(res => res.json()).then(d => {
+                    alert(d.message);
+                    if (res.ok) document.getElementById('dmMsg').value = '';
+                    location.reload();
+                });
             }
 
             function sendBroadcast() {
@@ -533,6 +608,9 @@ app.post('/api/action', checkAuth, async (req, res) => {
             const mins = Number.isFinite(minutes) && minutes > 0 ? Math.min(minutes, 40320) : 10;
             await member.timeout(mins * 60 * 1000, reason);
             addLog('TIMEOUT', `ميوت (${mins} د) لـ ${member.user.tag} - السبب: ${reason}`, 'ACTIONS');
+        } else if (type === 'untimeout') {
+            await member.timeout(null, reason);
+            addLog('UNTIMEOUT', `فك ميوت عن ${member.user.tag} - السبب: ${reason}`, 'ACTIONS');
         } else {
             return res.status(400).json({ message: 'نوع إجراء غير معروف.' });
         }
@@ -563,6 +641,43 @@ app.post('/api/role', checkAuth, async (req, res) => {
         }
     } catch (e) {
         res.status(500).json({ message: 'فشل تعديل الرتبة، تأكد أن رتبة البوت أعلى.' });
+    }
+});
+
+app.post('/api/unban', checkAuth, async (req, res) => {
+    const { userId } = req.body;
+    try {
+        const guild = await client.guilds.fetch(GUILD_ID);
+        const banInfo = await guild.bans.fetch(userId).catch(() => null);
+        if (!banInfo) {
+            return res.status(404).json({ message: 'هذا العضو غير محظور أو الآيدي غير صحيح.' });
+        }
+
+        await guild.members.unban(userId);
+        addLog('UNBAN', `فك الباند عن ${banInfo.user ? banInfo.user.tag : userId}`, 'ACTIONS');
+        res.json({ message: 'تم فك الباند بنجاح.' });
+    } catch (e) {
+        res.status(500).json({ message: 'فشل فك الباند، تأكد من صلاحيات البوت.' });
+    }
+});
+
+app.post('/api/dm', checkAuth, async (req, res) => {
+    const { userId, message } = req.body;
+    if (!userId || !message) {
+        return res.status(400).json({ message: 'أدخل آيدي العضو ونص الرسالة.' });
+    }
+
+    try {
+        const user = await client.users.fetch(userId).catch(() => null);
+        if (!user) {
+            return res.status(404).json({ message: 'لم يتم العثور على المستخدم.' });
+        }
+
+        await user.send(`رسالة إدارية:\n\n${message}`);
+        addLog('DM', `إرسال رسالة خاصة إلى ${user.tag} (${user.id})`, 'ACTIONS');
+        res.json({ message: 'تم إرسال الرسالة الخاصة بنجاح.' });
+    } catch (e) {
+        res.status(500).json({ message: 'تعذر إرسال الرسالة، قد يكون الخاص مغلقاً لدى العضو.' });
     }
 });
 
