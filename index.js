@@ -8,12 +8,21 @@ const path = require('path');
 const app = express();
 const PORT = process.env.PORT || 10000;
 
-const PERMS_FILE = path.join(__dirname, 'permissions-data.json');
-const PERMS_BACKUP_FILE = path.join(__dirname, 'permissions-data.bak.json');
-const LOGS_FILE = path.join(__dirname, 'logs-data.json');
-const ALERTS_FILE = path.join(__dirname, 'alerts-data.json');
-const REQUESTS_FILE = path.join(__dirname, 'requests-data.json');
-const PROFILES_FILE = path.join(__dirname, 'profiles-data.json');
+const DATA_DIR = process.env.DATA_DIR || (fs.existsSync('/var/data') ? '/var/data' : __dirname);
+try {
+    if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+} catch (err) {
+    console.error('Failed ensuring data directory:', err.message);
+}
+
+const PERMS_FILE = path.join(DATA_DIR, 'permissions-data.json');
+const PERMS_BACKUP_FILE = path.join(DATA_DIR, 'permissions-data.bak.json');
+const LOGS_FILE = path.join(DATA_DIR, 'logs-data.json');
+const ALERTS_FILE = path.join(DATA_DIR, 'alerts-data.json');
+const REQUESTS_FILE = path.join(DATA_DIR, 'requests-data.json');
+const PROFILES_FILE = path.join(DATA_DIR, 'profiles-data.json');
 const ALERT_CHANNEL_ID = '1572146302039367741';
 
 const client = new Client({
@@ -334,9 +343,8 @@ const PERMISSION_KEYS = [
     { key: 'logs_view', label: 'عرض وتصدير السجلات المباشرة' },
     { key: 'alerts_view', label: 'عرض مركز الإنذارات التلقائية' },
     { key: 'alerts_access_manage', label: 'إيقاف وإعادة صلاحية المنفذ من الإنذارات' },
-    { key: 'requests_use', label: 'رفع ومراجعة الطلبات الداخلية' },
-    { key: 'requests_review', label: 'مراجعة وقبول ورفض الطلبات الداخلية' },
-    { key: 'profiles_view', label: 'عرض وإدارة الهوية الإدارية' },
+    { key: 'requests_use', label: 'رفع طلب داخلي' },
+    { key: 'profiles_view', label: 'عرض الهوية الإدارية' },
     { key: 'profiles_manage', label: 'تعديل ملفات الهوية الإدارية' },
     { key: 'permissions_manage', label: 'دخول قسم إعطاء الصلاحيات وإدارتها' }
 ];
@@ -363,7 +371,6 @@ const DEFAULT_CUSTOM_ROLES = {
             alerts_view: true,
             alerts_access_manage: false,
             requests_use: true,
-            requests_review: false,
             profiles_view: true,
             profiles_manage: false,
             permissions_manage: false
@@ -449,6 +456,10 @@ function savePermissionsStore() {
         console.error('Failed saving permissions store:', err.message);
         addLog('SYSTEM', `فشل حفظ ملف الصلاحيات: ${err.message}`, 'SYSTEM');
     }
+}
+
+if (!fs.existsSync(PERMS_FILE)) {
+    savePermissionsStore();
 }
 
 function makeRoleId(name) {
@@ -735,6 +746,7 @@ function getLayout(title, activePage, content, user, access) {
     const canLogs = hasPerm(access, 'logs_view');
     const canAlerts = hasPerm(access, 'alerts_view');
     const canRequests = hasPerm(access, 'requests_use');
+    const isOwner = Boolean(access && access.isOwnerAdmin);
     const canProfiles = hasPerm(access, 'profiles_view');
     const canPermissions = hasPerm(access, 'permissions_manage');
 
@@ -825,7 +837,8 @@ function getLayout(title, activePage, content, user, access) {
                 ${canActions ? `<li class="${activePage === 'actions' ? 'active' : ''}"><a href="/actions">الإدارة والعقوبات</a></li>` : ''}
                 ${canSuspend ? `<li class="${activePage === 'suspend' ? 'active' : ''}"><a href="/suspend">إيقاف الخدمات</a></li>` : ''}
                 ${canAlerts ? `<li class="${activePage === 'alerts' ? 'active' : ''}"><a href="/alerts">مركز الإنذارات</a></li>` : ''}
-                ${canRequests ? `<li class="${activePage === 'requests' ? 'active' : ''}"><a href="/requests">الطلبات الداخلية</a></li>` : ''}
+                ${canRequests ? `<li class="${activePage === 'requests' ? 'active' : ''}"><a href="/requests">إنشاء طلب</a></li>` : ''}
+                ${isOwner ? `<li class="${activePage === 'requests-log' ? 'active' : ''}"><a href="/requests-log">سجل الطلبات</a></li>` : ''}
                 ${canProfiles ? `<li class="${activePage === 'profiles' ? 'active' : ''}"><a href="/profiles">الهوية الإدارية</a></li>` : ''}
                 ${canLogs ? `<li class="${activePage === 'logs' ? 'active' : ''}"><a href="/logs">السجلات المباشرة</a></li>` : ''}
                 ${canPermissions ? `<li class="${activePage === 'permissions' ? 'active' : ''}"><a href="/permissions">إعطاء صلاحيات</a></li>` : ''}
@@ -1134,9 +1147,11 @@ app.get('/actions', checkAuth, (req, res) => {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ name, type })
-                }).then(res => res.json()).then(d => {
-                    alert(d.message);
-                    if (res.ok) document.getElementById('newChannelName').value = '';
+                })
+                .then(res => res.json().then(d => ({ ok: res.ok, data: d })))
+                .then(({ ok, data }) => {
+                    alert(data.message);
+                    if (ok) document.getElementById('newChannelName').value = '';
                     location.reload();
                 });
             }
@@ -1149,9 +1164,11 @@ app.get('/actions', checkAuth, (req, res) => {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ channelId, message })
-                }).then(res => res.json()).then(d => {
-                    alert(d.message);
-                    if (res.ok) document.getElementById('channelMsgContent').value = '';
+                })
+                .then(res => res.json().then(d => ({ ok: res.ok, data: d })))
+                .then(({ ok, data }) => {
+                    alert(data.message);
+                    if (ok) document.getElementById('channelMsgContent').value = '';
                     location.reload();
                 });
             }
@@ -1164,9 +1181,11 @@ app.get('/actions', checkAuth, (req, res) => {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ userId, message })
-                }).then(res => res.json()).then(d => {
-                    alert(d.message);
-                    if (res.ok) document.getElementById('dmMsg').value = '';
+                })
+                .then(res => res.json().then(d => ({ ok: res.ok, data: d })))
+                .then(({ ok, data }) => {
+                    alert(data.message);
+                    if (ok) document.getElementById('dmMsg').value = '';
                     location.reload();
                 });
             }
@@ -1286,7 +1305,6 @@ app.get('/alerts', checkAuth, requirePerm('alerts_view', false), (req, res) => {
 });
 
 app.get('/requests', checkAuth, requirePerm('requests_use', false), (req, res) => {
-    const canReviewRequests = hasPerm(req.access, 'requests_review');
     const requestTypes = [
         'طلب ترقية',
         'طلب إجازة',
@@ -1299,10 +1317,64 @@ app.get('/requests', checkAuth, requirePerm('requests_use', false), (req, res) =
 
     const typeOptions = requestTypes.map(t => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join('');
 
+    const content = `
+        <div class="box" style="max-width: 680px; margin: 12px auto;">
+            <h2>إنشاء طلب داخلي</h2>
+            <p style="color:#94a3b8;font-size:12px;margin-bottom:14px;line-height:1.7;">اختر نوع الطلب واكتب التفاصيل كاملة، وسيتم رفعه مباشرة إلى سجل الطلبات لدى الإدارة.</p>
+            <select id="reqType">${typeOptions}</select>
+            <textarea id="reqDetails" placeholder="اكتب تفاصيل الطلب والسبب هنا..." style="height: 120px;"></textarea>
+            <button class="action-btn btn-blue" onclick="submitInternalRequest()" style="width:100%;">إرسال الطلب</button>
+            <div id="reqResultBox" class="member-card"></div>
+        </div>
+
+        <script>
+            function submitInternalRequest() {
+                const type = document.getElementById('reqType').value;
+                const details = document.getElementById('reqDetails').value.trim();
+                const resultBox = document.getElementById('reqResultBox');
+                if (!details) return alert('الرجاء كتابة تفاصيل الطلب');
+                fetch('/api/requests/create', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ type, details })
+                })
+                .then(res => res.json().then(d => ({ ok: res.ok, data: d })))
+                .then(({ ok, data }) => {
+                    resultBox.style.display = 'block';
+                    resultBox.innerHTML = '<span style="color:' + (ok ? '#34d399' : '#f87171') + ';">' + data.message + '</span>';
+                    if (ok) {
+                        document.getElementById('reqDetails').value = '';
+                    }
+                });
+            }
+        </script>
+    `;
+    res.send(getLayout('إنشاء طلب', 'requests', content, req.session.user, req.access));
+});
+
+app.get('/requests-log', checkAuth, (req, res) => {
+    if (!req.access || !req.access.isOwnerAdmin) {
+        return res.status(403).send(`
+            <html lang="ar" dir="rtl">
+            <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
+            <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
+                <h1 style="color:#f87171;">خاص برتبة Management فقط</h1>
+                <p style="color:#94a3b8;margin-top:10px;">سجل الطلبات الداخلية متاح لحاملي رتبة (${escapeHtml(REQUIRED_ROLE_NAME)}) فقط.</p>
+                <a href="/" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">العودة للرئيسية</a>
+            </body>
+            </html>
+        `);
+    }
+
+    const totalCount = requestsStore.items.length;
+    const pendingCount = requestsStore.items.filter(r => r.status === 'بانتظار الرد').length;
+    const approvedCount = requestsStore.items.filter(r => r.status === 'مقبول').length;
+    const rejectedCount = requestsStore.items.filter(r => r.status === 'مرفوض').length;
+
     const cardsHtml = requestsStore.items.length
         ? requestsStore.items.map(r => {
             const statusColor = r.status === 'مقبول' ? '#34d399' : (r.status === 'مرفوض' ? '#f87171' : '#38bdf8');
-            const reviewControls = canReviewRequests && r.status === 'بانتظار الرد'
+            const reviewControls = r.status === 'بانتظار الرد'
                 ? `
                     <div style="margin-top:10px;padding-top:10px;border-top:1px solid #152036;">
                         <input type="text" id="note-${escapeHtml(r.id)}" placeholder="ملاحظة المسؤول (اختياري)..." style="margin-bottom:8px;">
@@ -1320,13 +1392,12 @@ app.get('/requests', checkAuth, requirePerm('requests_use', false), (req, res) =
                 `;
 
             return `
-                <div class="req-card">
+                <div class="req-card" data-status="${escapeHtml(r.status)}" data-search="${escapeHtml((r.type + ' ' + r.requesterName + ' ' + r.requesterId + ' ' + r.details + ' ' + r.number).toLowerCase())}">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;">
-                        <strong style="color:#38bdf8;font-size:14px;">نموذج طلب داخلي - رقم الطلب #${escapeHtml(r.number)}</strong>
+                        <strong style="color:#38bdf8;font-size:14px;">رقم الطلب #${escapeHtml(r.number)} - ${escapeHtml(r.type)}</strong>
                         <span style="color:${statusColor};font-weight:800;font-size:12px;">${escapeHtml(r.status)}</span>
                     </div>
                     <div style="font-size:12px;color:#cbd5e1;line-height:1.8;">
-                        <div><strong>نوع الطلب:</strong> ${escapeHtml(r.type)}</div>
                         <div><strong>مقدم الطلب:</strong> ${escapeHtml(r.requesterName)} (${escapeHtml(r.requesterId)})</div>
                         <div><strong>التاريخ:</strong> ${escapeHtml(r.createdAt)}</div>
                         <div><strong>التفاصيل:</strong> ${escapeHtml(r.details)}</div>
@@ -1339,29 +1410,37 @@ app.get('/requests', checkAuth, requirePerm('requests_use', false), (req, res) =
 
     const content = `
         <div class="box" style="margin-bottom: 18px;">
-            <h2>إنشاء طلب داخلي</h2>
-            <select id="reqType">${typeOptions}</select>
-            <textarea id="reqDetails" placeholder="اكتب تفاصيل الطلب والسبب هنا..."></textarea>
-            <button class="action-btn btn-blue" onclick="submitInternalRequest()" style="width:100%;">إرسال الطلب</button>
+            <h2>ملخص الطلبات الداخلية</h2>
+            <div class="stats-grid" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 14px;">
+                <div class="stat-card"><div class="label">إجمالي الطلبات</div><div class="value">${totalCount}</div></div>
+                <div class="stat-card"><div class="label">بانتظار الرد</div><div class="value">${pendingCount}</div></div>
+                <div class="stat-card"><div class="label">مقبولة</div><div class="value" style="color:#34d399;">${approvedCount}</div></div>
+                <div class="stat-card"><div class="label">مرفوضة</div><div class="value" style="color:#f87171;">${rejectedCount}</div></div>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <input type="text" id="reqSearch" placeholder="ابحث برقم الطلب أو الاسم أو النوع..." oninput="filterRequests()" style="flex: 1; margin-bottom: 0; min-width: 180px;">
+                <select id="reqStatusFilter" onchange="filterRequests()" style="flex: 0 0 180px; margin-bottom: 0;">
+                    <option value="all">كل الحالات</option>
+                    <option value="بانتظار الرد">بانتظار الرد</option>
+                    <option value="مقبول">مقبول</option>
+                    <option value="مرفوض">مرفوض</option>
+                </select>
+            </div>
         </div>
 
         <div class="box" style="margin-bottom: 0;">
             <h2>سجل الطلبات الداخلية</h2>
-            <div>${cardsHtml}</div>
+            <div id="requestsListContainer">${cardsHtml}</div>
         </div>
 
         <script>
-            function submitInternalRequest() {
-                const type = document.getElementById('reqType').value;
-                const details = document.getElementById('reqDetails').value.trim();
-                if (!details) return alert('الرجاء كتابة تفاصيل الطلب');
-                fetch('/api/requests/create', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ type, details })
-                }).then(res => res.json()).then(d => {
-                    alert(d.message);
-                    location.reload();
+            function filterRequests() {
+                const q = document.getElementById('reqSearch').value.trim().toLowerCase();
+                const status = document.getElementById('reqStatusFilter').value;
+                document.querySelectorAll('#requestsListContainer .req-card').forEach(card => {
+                    const matchStatus = status === 'all' || card.getAttribute('data-status') === status;
+                    const matchText = !q || card.getAttribute('data-search').includes(q);
+                    card.style.display = (matchStatus && matchText) ? 'block' : 'none';
                 });
             }
 
@@ -1379,7 +1458,7 @@ app.get('/requests', checkAuth, requirePerm('requests_use', false), (req, res) =
             }
         </script>
     `;
-    res.send(getLayout('الطلبات الداخلية', 'requests', content, req.session.user, req.access));
+    res.send(getLayout('سجل الطلبات', 'requests-log', content, req.session.user, req.access));
 });
 
 app.get('/profiles', checkAuth, requirePerm('profiles_view', false), (req, res) => {
@@ -1559,7 +1638,12 @@ app.get('/permissions', checkAuth, (req, res) => {
                 <td><strong>${escapeHtml(r.name)}</strong></td>
                 <td>${escapeHtml(id)}</td>
                 <td>${enabledNames.length ? enabledNames.map(escapeHtml).join(' ، ') : 'بدون خواص'}</td>
-                <td><button class="action-btn btn-ban" style="padding:5px 10px;min-width:65px;font-size:11px;" onclick="deleteCustomRole('${escapeHtml(id)}')">حذف</button></td>
+                <td>
+                    <div class="btn-group">
+                        <button class="action-btn btn-blue" style="padding:5px 10px;min-width:65px;font-size:11px;" onclick="editCustomRole('${escapeHtml(id)}')">تعديل</button>
+                        <button class="action-btn btn-ban" style="padding:5px 10px;min-width:65px;font-size:11px;" onclick="deleteCustomRole('${escapeHtml(id)}')">حذف</button>
+                    </div>
+                </td>
             </tr>
         `;
     }).join('');
@@ -1575,13 +1659,19 @@ app.get('/permissions', checkAuth, (req, res) => {
         `;
     }).join('');
 
+    const safeRolesJson = JSON.stringify(customRoles).replace(/</g, '\\u003c');
+
     const content = `
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 18px;">
-            <div class="box" style="margin-bottom: 0;">
-                <h2>إنشاء صلاحية جديدة وتحديد الخواص</h2>
+            <div class="box" style="margin-bottom: 0;" id="roleEditorBox">
+                <h2 id="roleFormTitle">إنشاء صلاحية جديدة وتحديد الخواص</h2>
+                <input type="hidden" id="editingRoleId" value="">
                 <input type="text" id="newRoleName" placeholder="اسم الصلاحية (مثال: مراقب عقوبات، دعم فني)...">
                 <div class="perm-grid">${permCheckboxes}</div>
-                <button class="action-btn btn-blue" onclick="createCustomRole()" style="width: 100%;">حفظ الصلاحية</button>
+                <div class="btn-group">
+                    <button class="action-btn btn-blue" id="saveRoleBtn" onclick="saveCustomRole()">حفظ الصلاحية</button>
+                    <button class="action-btn btn-gray" id="cancelEditBtn" onclick="cancelEditRole()" style="display:none;flex:0 0 120px;">إلغاء التعديل</button>
+                </div>
             </div>
 
             <div class="box" style="margin-bottom: 0;">
@@ -1636,7 +1726,37 @@ app.get('/permissions', checkAuth, (req, res) => {
         </div>
 
         <script>
-            function createCustomRole() {
+            const customRolesData = ${safeRolesJson};
+
+            function editCustomRole(roleId) {
+                const role = customRolesData[roleId];
+                if (!role) return;
+                document.getElementById('editingRoleId').value = roleId;
+                document.getElementById('newRoleName').value = role.name || '';
+                document.getElementById('roleFormTitle').textContent = 'تعديل الصلاحية: ' + (role.name || roleId);
+                document.getElementById('saveRoleBtn').textContent = 'حفظ التعديلات';
+                document.getElementById('cancelEditBtn').style.display = 'inline-block';
+
+                document.querySelectorAll('.perm-cb').forEach(cb => {
+                    cb.checked = Boolean(role.permissions && role.permissions[cb.value]);
+                });
+
+                document.getElementById('roleEditorBox').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
+
+            function cancelEditRole() {
+                document.getElementById('editingRoleId').value = '';
+                document.getElementById('newRoleName').value = '';
+                document.getElementById('roleFormTitle').textContent = 'إنشاء صلاحية جديدة وتحديد الخواص';
+                document.getElementById('saveRoleBtn').textContent = 'حفظ الصلاحية';
+                document.getElementById('cancelEditBtn').style.display = 'none';
+                document.querySelectorAll('.perm-cb').forEach(cb => {
+                    cb.checked = false;
+                });
+            }
+
+            function saveCustomRole() {
+                const editingRoleId = document.getElementById('editingRoleId').value.trim();
                 const name = document.getElementById('newRoleName').value.trim();
                 if (!name) return alert('الرجاء إدخال اسم الصلاحية');
                 const permissions = {};
@@ -1644,10 +1764,13 @@ app.get('/permissions', checkAuth, (req, res) => {
                     permissions[cb.value] = cb.checked;
                 });
 
-                fetch('/api/permissions/role/create', {
+                const endpoint = editingRoleId ? '/api/permissions/role/update' : '/api/permissions/role/create';
+                const payload = editingRoleId ? { roleId: editingRoleId, name, permissions } : { name, permissions };
+
+                fetch(endpoint, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name, permissions })
+                    body: JSON.stringify(payload)
                 }).then(res => res.json()).then(d => {
                     alert(d.message);
                     location.reload();
@@ -1778,8 +1901,8 @@ app.post('/api/requests/create', checkAuth, rateLimit(20, 60000), requirePerm('r
 });
 
 app.post('/api/requests/review', checkAuth, rateLimit(25, 60000), (req, res) => {
-    if (!hasPerm(req.access, 'requests_review')) {
-        return res.status(403).json({ message: 'ليس لديك صلاحية لمراجعة الطلبات.' });
+    if (!req.access || !req.access.isOwnerAdmin) {
+        return res.status(403).json({ message: 'مراجعة الطلبات متاحة لحاملي رتبة Management فقط.' });
     }
     const { id, status, adminNote } = req.body;
     const item = requestsStore.items.find(r => r.id === id);
@@ -1860,6 +1983,29 @@ app.post('/api/permissions/role/create', checkAuth, rateLimit(20, 60000), (req, 
     recordStaffAction(req.session.user);
     addLog('PERM_ROLE', `إنشاء صلاحية [${customRoles[roleId].name}] بواسطة ${req.session.user.username}`, 'AUTH');
     res.json({ message: `تم إنشاء الصلاحية [${customRoles[roleId].name}] بنجاح.` });
+});
+
+app.post('/api/permissions/role/update', checkAuth, rateLimit(20, 60000), (req, res) => {
+    if (!hasPerm(req.access, 'permissions_manage')) {
+        return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء.' });
+    }
+    const { roleId, name, permissions } = req.body;
+    if (!roleId || !customRoles[roleId]) {
+        return res.status(404).json({ message: 'الصلاحية غير موجودة.' });
+    }
+    if (!name || !String(name).trim()) {
+        return res.status(400).json({ message: 'اسم الصلاحية مطلوب.' });
+    }
+
+    customRoles[roleId] = {
+        name: String(name).trim().slice(0, 40),
+        permissions: sanitizePermissions(permissions)
+    };
+    savePermissionsStore();
+
+    recordStaffAction(req.session.user);
+    addLog('PERM_ROLE', `تعديل صلاحية [${customRoles[roleId].name}] بواسطة ${req.session.user.username}`, 'AUTH');
+    res.json({ message: `تم تحديث الصلاحية [${customRoles[roleId].name}] بنجاح.` });
 });
 
 app.post('/api/permissions/role/delete', checkAuth, rateLimit(20, 60000), (req, res) => {
