@@ -333,8 +333,12 @@ const PERMISSION_KEYS = [
     { key: 'suspend_manage', label: 'إيقاف وفك إيقاف الخدمات' },
     { key: 'logs_view', label: 'عرض وتصدير السجلات المباشرة' },
     { key: 'alerts_view', label: 'عرض مركز الإنذارات التلقائية' },
+    { key: 'alerts_access_manage', label: 'إيقاف وإعادة صلاحية المنفذ من الإنذارات' },
     { key: 'requests_use', label: 'رفع ومراجعة الطلبات الداخلية' },
-    { key: 'profiles_view', label: 'عرض وإدارة الهوية الإدارية' }
+    { key: 'requests_review', label: 'مراجعة وقبول ورفض الطلبات الداخلية' },
+    { key: 'profiles_view', label: 'عرض وإدارة الهوية الإدارية' },
+    { key: 'profiles_manage', label: 'تعديل ملفات الهوية الإدارية' },
+    { key: 'permissions_manage', label: 'دخول قسم إعطاء الصلاحيات وإدارتها' }
 ];
 
 const ALL_PERMS = PERMISSION_KEYS.reduce((acc, p) => {
@@ -357,8 +361,12 @@ const DEFAULT_CUSTOM_ROLES = {
             suspend_manage: false,
             logs_view: true,
             alerts_view: true,
+            alerts_access_manage: false,
             requests_use: true,
-            profiles_view: true
+            requests_review: false,
+            profiles_view: true,
+            profiles_manage: false,
+            permissions_manage: false
         }
     }
 };
@@ -728,7 +736,7 @@ function getLayout(title, activePage, content, user, access) {
     const canAlerts = hasPerm(access, 'alerts_view');
     const canRequests = hasPerm(access, 'requests_use');
     const canProfiles = hasPerm(access, 'profiles_view');
-    const isOwner = Boolean(access && access.isOwnerAdmin);
+    const canPermissions = hasPerm(access, 'permissions_manage');
 
     return `
     <!DOCTYPE html>
@@ -820,7 +828,7 @@ function getLayout(title, activePage, content, user, access) {
                 ${canRequests ? `<li class="${activePage === 'requests' ? 'active' : ''}"><a href="/requests">الطلبات الداخلية</a></li>` : ''}
                 ${canProfiles ? `<li class="${activePage === 'profiles' ? 'active' : ''}"><a href="/profiles">الهوية الإدارية</a></li>` : ''}
                 ${canLogs ? `<li class="${activePage === 'logs' ? 'active' : ''}"><a href="/logs">السجلات المباشرة</a></li>` : ''}
-                ${isOwner ? `<li class="${activePage === 'permissions' ? 'active' : ''}"><a href="/permissions">إعطاء صلاحيات</a></li>` : ''}
+                ${canPermissions ? `<li class="${activePage === 'permissions' ? 'active' : ''}"><a href="/permissions">إعطاء صلاحيات</a></li>` : ''}
                 <li style="margin-top: 24px; background: rgba(239, 68, 68, 0.1); text-align: center;"><a href="/logout" style="color: #f87171;">تسجيل الخروج</a></li>
             </ul>
             <div class="sidebar-info">
@@ -1214,11 +1222,11 @@ app.get('/suspend', checkAuth, requirePerm('suspend_manage', false), (req, res) 
 });
 
 app.get('/alerts', checkAuth, requirePerm('alerts_view', false), (req, res) => {
-    const isOwner = Boolean(req.access && req.access.isOwnerAdmin);
+    const canManageAlertAccess = hasPerm(req.access, 'alerts_access_manage');
 
     const cardsHtml = securityAlerts.length
         ? securityAlerts.map(a => {
-            const canSuspendAccess = isOwner && a.executorId && userRoleAssignments[a.executorId];
+            const canSuspendAccess = canManageAlertAccess && a.executorId && userRoleAssignments[a.executorId];
             const suspendBtn = canSuspendAccess
                 ? (a.suspendedAccess
                     ? `<button class="action-btn btn-green" style="flex:0 0 auto;padding:7px 14px;font-size:12px;" onclick="toggleAlertAccess('${escapeHtml(a.id)}', 'restore')">إعادة صلاحية اللوحة للمنفذ</button>`
@@ -1278,7 +1286,7 @@ app.get('/alerts', checkAuth, requirePerm('alerts_view', false), (req, res) => {
 });
 
 app.get('/requests', checkAuth, requirePerm('requests_use', false), (req, res) => {
-    const isOwner = Boolean(req.access && req.access.isOwnerAdmin);
+    const canReviewRequests = hasPerm(req.access, 'requests_review');
     const requestTypes = [
         'طلب ترقية',
         'طلب إجازة',
@@ -1294,7 +1302,7 @@ app.get('/requests', checkAuth, requirePerm('requests_use', false), (req, res) =
     const cardsHtml = requestsStore.items.length
         ? requestsStore.items.map(r => {
             const statusColor = r.status === 'مقبول' ? '#34d399' : (r.status === 'مرفوض' ? '#f87171' : '#38bdf8');
-            const reviewControls = isOwner && r.status === 'بانتظار الرد'
+            const reviewControls = canReviewRequests && r.status === 'بانتظار الرد'
                 ? `
                     <div style="margin-top:10px;padding-top:10px;border-top:1px solid #152036;">
                         <input type="text" id="note-${escapeHtml(r.id)}" placeholder="ملاحظة المسؤول (اختياري)..." style="margin-bottom:8px;">
@@ -1375,7 +1383,7 @@ app.get('/requests', checkAuth, requirePerm('requests_use', false), (req, res) =
 });
 
 app.get('/profiles', checkAuth, requirePerm('profiles_view', false), (req, res) => {
-    const isOwner = Boolean(req.access && req.access.isOwnerAdmin);
+    const canManageProfiles = hasPerm(req.access, 'profiles_manage');
     const allProfiles = Object.values(staffProfiles);
 
     const profileCards = allProfiles.length
@@ -1421,7 +1429,7 @@ app.get('/profiles', checkAuth, requirePerm('profiles_view', false), (req, res) 
         }).join('')
         : '<p style="color:#64748b;text-align:center;padding:18px;font-size:13px;">لا توجد ملفات إدارية مسجلة حاليا.</p>';
 
-    const ownerEditorBox = isOwner
+    const ownerEditorBox = canManageProfiles
         ? `
             <div class="box" style="margin-bottom: 18px;">
                 <h2>تحديث ملف إداري وتوثيق التقييم والترقيات</h2>
@@ -1523,13 +1531,13 @@ app.get('/logs', checkAuth, requirePerm('logs_view', false), (req, res) => {
 });
 
 app.get('/permissions', checkAuth, (req, res) => {
-    if (!req.access || !req.access.isOwnerAdmin) {
+    if (!hasPerm(req.access, 'permissions_manage')) {
         return res.status(403).send(`
             <html lang="ar" dir="rtl">
             <head><meta charset="UTF-8"><title>مرفوض</title><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@700&display=swap" rel="stylesheet"></head>
             <body style="background:#070b14;color:#f8fafc;font-family:'Cairo';text-align:center;padding-top:100px;">
-                <h1 style="color:#f87171;">خاص بالمسؤول الأساسي فقط</h1>
-                <p style="color:#94a3b8;margin-top:10px;">إدارة الصلاحيات متاحة لحاملي رتبة (${escapeHtml(REQUIRED_ROLE_NAME)}) فقط.</p>
+                <h1 style="color:#f87171;">هذه الصلاحية غير متاحة لحسابك</h1>
+                <p style="color:#94a3b8;margin-top:10px;">حسابك لا يملك الإذن المطلوب للوصول إلى هذا القسم.</p>
                 <a href="/" style="display:inline-block;margin-top:20px;padding:10px 22px;background:#38bdf8;color:#070b14;text-decoration:none;border-radius:8px;font-weight:700;">العودة للرئيسية</a>
             </body>
             </html>
@@ -1705,8 +1713,8 @@ app.post('/api/alerts/test', checkAuth, requirePerm('alerts_view', true), async 
 });
 
 app.post('/api/alerts/access', checkAuth, rateLimit(20, 60000), async (req, res) => {
-    if (!req.access || !req.access.isOwnerAdmin) {
-        return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
+    if (!hasPerm(req.access, 'alerts_access_manage')) {
+        return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء.' });
     }
     const { alertId, mode } = req.body;
     const item = securityAlerts.find(a => a.id === alertId);
@@ -1770,8 +1778,8 @@ app.post('/api/requests/create', checkAuth, rateLimit(20, 60000), requirePerm('r
 });
 
 app.post('/api/requests/review', checkAuth, rateLimit(25, 60000), (req, res) => {
-    if (!req.access || !req.access.isOwnerAdmin) {
-        return res.status(403).json({ message: 'مراجعة الطلبات متاحة للمسؤول الأساسي فقط.' });
+    if (!hasPerm(req.access, 'requests_review')) {
+        return res.status(403).json({ message: 'ليس لديك صلاحية لمراجعة الطلبات.' });
     }
     const { id, status, adminNote } = req.body;
     const item = requestsStore.items.find(r => r.id === id);
@@ -1792,8 +1800,8 @@ app.post('/api/requests/review', checkAuth, rateLimit(25, 60000), (req, res) => 
 });
 
 app.post('/api/profiles/update', checkAuth, rateLimit(25, 60000), (req, res) => {
-    if (!req.access || !req.access.isOwnerAdmin) {
-        return res.status(403).json({ message: 'تعديل ملفات الهوية الإدارية متاح للمسؤول الأساسي فقط.' });
+    if (!hasPerm(req.access, 'profiles_manage')) {
+        return res.status(403).json({ message: 'ليس لديك صلاحية لتعديل ملفات الهوية الإدارية.' });
     }
     const { userId, department, rating, ticketsClosed, honor, note, historyItem } = req.body;
     const cleanId = String(userId || '').trim();
@@ -1834,8 +1842,8 @@ app.post('/api/profiles/update', checkAuth, rateLimit(25, 60000), (req, res) => 
 });
 
 app.post('/api/permissions/role/create', checkAuth, rateLimit(20, 60000), (req, res) => {
-    if (!req.access || !req.access.isOwnerAdmin) {
-        return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
+    if (!hasPerm(req.access, 'permissions_manage')) {
+        return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء.' });
     }
     const { name, permissions } = req.body;
     if (!name || !String(name).trim()) {
@@ -1855,8 +1863,8 @@ app.post('/api/permissions/role/create', checkAuth, rateLimit(20, 60000), (req, 
 });
 
 app.post('/api/permissions/role/delete', checkAuth, rateLimit(20, 60000), (req, res) => {
-    if (!req.access || !req.access.isOwnerAdmin) {
-        return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
+    if (!hasPerm(req.access, 'permissions_manage')) {
+        return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء.' });
     }
     const { roleId } = req.body;
     if (!roleId || !customRoles[roleId]) {
@@ -1878,8 +1886,8 @@ app.post('/api/permissions/role/delete', checkAuth, rateLimit(20, 60000), (req, 
 });
 
 app.post('/api/permissions/user/assign', checkAuth, rateLimit(25, 60000), (req, res) => {
-    if (!req.access || !req.access.isOwnerAdmin) {
-        return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
+    if (!hasPerm(req.access, 'permissions_manage')) {
+        return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء.' });
     }
     const { userId, roleId } = req.body;
     const cleanId = String(userId || '').trim();
@@ -1896,8 +1904,8 @@ app.post('/api/permissions/user/assign', checkAuth, rateLimit(25, 60000), (req, 
 });
 
 app.post('/api/permissions/user/revoke', checkAuth, rateLimit(25, 60000), (req, res) => {
-    if (!req.access || !req.access.isOwnerAdmin) {
-        return res.status(403).json({ message: 'خاص بالمسؤول الأساسي فقط.' });
+    if (!hasPerm(req.access, 'permissions_manage')) {
+        return res.status(403).json({ message: 'ليس لديك صلاحية لتنفيذ هذا الإجراء.' });
     }
     const { userId } = req.body;
     const cleanId = String(userId || '').trim();
